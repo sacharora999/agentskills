@@ -43,4 +43,3 @@ credit limits and actual credit utilization.
 ## Expected Output
 
 Credit_Utilization_YYYY_MM.xlsx
-sk-proj-GOoA8rerqlOrFYU4ugt6Z5W7tLBgCowYWCVza1AxlcoIvk5ZlfjrWamQodFmihoN_y8W3K9jUdT3BlbkFJftHwJ2ggDPlgyuJl3AzdiQ9ztemuzF6szCYpuuj-rRg6sCS_RulMoiJg58AtyCxLe7J2R1sgAASACHINAA
