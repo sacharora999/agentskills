@@ -4,6 +4,132 @@ import ast
 from code_validator import validate_code, ALLOWED
 
 
+# ======================================================
+# CONFIGURATION
+# ======================================================
+
+MAX_ATTEMPTS = 3
+
+
+# ======================================================
+# STATIC CODE VALIDATION
+# ======================================================
+
+def validate_generated_code(code):
+
+    if not code or not code.strip():
+        raise ValueError("LLM generated empty Python code")
+
+    # Validate Python syntax
+    tree = ast.parse(code)
+
+    compile(
+        tree,
+        "<generated_code>",
+        "exec"
+    )
+
+    print("Python syntax validation successful")
+
+    for node in ast.walk(tree):
+
+        # ----------------------------------------------
+        # Validate imports
+        # ----------------------------------------------
+
+        modules = []
+
+        if isinstance(node, ast.Import):
+
+            modules = [
+                alias.name
+                for alias in node.names
+            ]
+
+        elif isinstance(node, ast.ImportFrom):
+
+            if node.level:
+                raise ValueError(
+                    "Relative imports are prohibited"
+                )
+
+            modules = [node.module or ""]
+
+        for module in modules:
+
+            root_module = module.split(".")[0]
+
+            if root_module not in ALLOWED:
+
+                raise ValueError(
+                    f"Prohibited import: {module} "
+                    f"at line {node.lineno}. "
+                    f"Allowed modules: "
+                    f"{', '.join(sorted(ALLOWED))}"
+                )
+
+        # ----------------------------------------------
+        # Validate pandas iteration
+        # ----------------------------------------------
+
+        if isinstance(node, ast.Call):
+
+            if isinstance(node.func, ast.Attribute):
+
+                if node.func.attr == "itertuples":
+
+                    raise ValueError(
+                        f"itertuples() is prohibited "
+                        f"at line {node.lineno}. "
+                        "Use iterrows() with "
+                        "dictionary-style column access."
+                    )
+
+        # ----------------------------------------------
+        # Validate Excel column access
+        # ----------------------------------------------
+
+        if isinstance(node, ast.Attribute):
+
+            if node.attr == "column_letter":
+
+                raise ValueError(
+                    f"Direct column_letter access "
+                    f"at line {node.lineno} is prohibited. "
+                    "Use openpyxl.utils.get_column_letter "
+                    "with a numeric column index."
+                )
+
+    print("Import validation successful")
+    print("Code quality validation successful")
+
+    # Existing security validator
+    validate_code(code)
+
+    print("Security validation successful")
+
+
+# ======================================================
+# REMOVE MARKDOWN CODE FENCES
+# ======================================================
+
+def clean_generated_code(code):
+
+    code = (code or "").strip()
+
+    if code.startswith("```") and code.endswith("```"):
+
+        code = "\n".join(
+            code.splitlines()[1:-1]
+        ).strip()
+
+    return code
+
+
+# ======================================================
+# GENERATE PYTHON SCRIPT
+# ======================================================
+
 def generate_code(
     client,
     model,
@@ -12,35 +138,31 @@ def generate_code(
     runtime_error=None
 ):
 
-    max_attempts = 3
-
     allowed_modules = ", ".join(sorted(ALLOWED))
 
     # ==================================================
-    # 1. SYSTEM PROMPT
+    # SYSTEM PROMPT
     # ==================================================
 
     system_prompt = f"""
 You are an expert Python developer specializing in
 pandas, openpyxl and financial report generation.
 
-Generate a complete, standalone, executable Python
-script based on the supplied skill instructions
-and reference files.
+Generate a complete standalone Python script using
+the supplied Agent Skill instructions and references.
 
 ==================================================
-GENERAL REQUIREMENTS
+1. GENERAL REQUIREMENTS
 ==================================================
 
-1. Return only executable Python code.
-2. Do not include Markdown code fences.
-3. Generate syntactically valid Python code.
-4. Follow all supplied business rules exactly.
-5. Preserve all financial calculations.
-6. Preserve the required Excel output format.
-7. Do not generate placeholders or incomplete code.
-8. Ensure all variables are defined before use.
-9. Ensure all required libraries are imported.
+- Return only executable Python code.
+- Do not include Markdown code fences.
+- Generate complete code without placeholders.
+- Follow all supplied business rules.
+- Preserve all financial calculations.
+- Preserve the required Excel report format.
+- Do not invent missing business rules.
+- Ensure all variables are defined before use.
 
 The script must accept three positional arguments:
 
@@ -48,81 +170,117 @@ The script must accept three positional arguments:
     output_dir
     report_date
 
+Use sys.argv to read these arguments.
+
 Generate exactly one output file:
 
     output_dir/report.xlsx
 
 ==================================================
-PANDAS DATAFRAME RULES
+2. ALLOWED PYTHON IMPORTS
 ==================================================
 
-1. Never use itertuples() for DataFrame iteration.
+Only the following root modules are permitted:
 
-2. Always use iterrows() when iterating over
-   DataFrame rows for Excel report generation.
+{allowed_modules}
 
-3. Always access row values using dictionary-style
-   column access.
+Do not import any module outside this list.
+
+Mandatory implementation rules:
+
+- Use pathlib.Path instead of os.path.
+- Use math.isfinite() instead of numpy.isfinite().
+- Use sys.argv instead of argparse.
+- Use pandas.read_excel() to read Excel files.
+- Use built-in Python types for type annotations.
+- Do not import xlrd directly.
+- Do not import numpy.
+- Do not import os.
+- Do not import argparse.
+- Do not import warnings.
+- Do not import traceback.
+- Do not import typing.
+- Do not import logging.
+- Do not import subprocess.
+- Do not import shutil.
+- Do not import tempfile.
+
+Use only modules explicitly permitted above.
+
+Never bypass import restrictions.
+
+==================================================
+3. PANDAS DATAFRAME RULES
+==================================================
+
+- Strip whitespace from source column headers.
+- Validate mandatory input columns.
+- Follow the internal column naming convention
+  defined in the business rules.
+- Rename source columns before performing joins.
+- Use exact internal column names.
+- Pandas column names are case-sensitive.
+- Do not invent column names.
+- Do not use original column names after renaming.
+- Validate all merge keys in both DataFrames.
+- Use explicit merge keys.
+- Validate merge cardinality.
+- Prevent unintended duplicate rows.
+- Detect conflicting master data mappings.
+- Reject missing mandatory mappings.
+- Track column names after merge, rename,
+  groupby and aggregation operations.
+- Preserve financial transaction amounts.
+- Do not silently discard transactions.
+- Handle missing values according to business rules.
+- Handle division by zero safely.
+
+Never use itertuples().
+
+Always use iterrows() when generating Excel rows.
 
 Correct:
 
     for _, row in df.iterrows():
-        customer = row["Customer Name"]
-        credit = row["Credit Line"]
+        customer = row["customer"]
+        credit = row["credit_line"]
 
 Incorrect:
 
     for row in df.itertuples():
         customer = row.Customer_Name
 
-4. Never use attribute-style access for columns.
+Never use attribute-style access for DataFrame
+row values.
 
-5. Never use expressions such as:
-
-    row.Customer_Name
-    row.Credit_Line
-    row.Customer Name
-    row.Credit Line
-    row._5
-
-6. Use exact DataFrame column names.
-
-7. Validate required columns before accessing them.
-
-8. Ensure column names remain consistent after:
-
-    merge()
-    groupby()
-    agg()
-    rename()
-
-9. Strip leading and trailing spaces from headers.
-
-10. Validate required input files and columns.
-
-11. Handle missing values according to business rules.
-
-12. Never silently discard financial transactions.
-
-13. Detect conflicting master data mappings.
-
-14. Prevent unintended duplicate rows during joins.
-
-15. Convert financial columns to numeric values
-    using appropriate validation.
-
-16. Handle division by zero according to the
-    supplied business rules.
+Use dictionary-style access with exact column names.
 
 ==================================================
-EXCEL FORMATTING RULES
+4. FINANCIAL CALCULATIONS
 ==================================================
 
-1. Use openpyxl for Excel report generation.
+- Follow the supplied business rules exactly.
+- Validate financial columns before calculations.
+- Use pandas numeric conversion.
+- Use math.isfinite() for scalar finite checks.
+- Do not use numpy for numeric validation.
+- Preserve positive, negative and zero amounts
+  according to the business rules.
+- Do not introduce undocumented currency scaling.
+- Do not invent missing credit limits.
+- Prevent division by zero.
+- Reconcile report totals against eligible inputs.
+- Reject reports that fail financial validation.
 
-2. The report may contain merged header cells.
+==================================================
+5. EXCEL FORMATTING RULES
+==================================================
 
-3. Never access column_letter directly from a cell.
+Use openpyxl for Excel report generation.
+
+The report may contain merged header cells.
+
+Never access column_letter directly from a cell.
 
 Incorrect:
 
@@ -135,14 +293,7 @@ Correct:
     for idx, col in enumerate(ws.columns, start=1):
         column = get_column_letter(idx)
 
-4. Never write values to merged placeholder cells.
-
-5. Write values only to the top-left cell of
-   a merged range.
-
-6. Ignore None values when calculating column widths.
-
-7. Use the following safe auto-width pattern:
+Use this safe column-width calculation:
 
     for idx, col in enumerate(ws.columns, start=1):
 
@@ -161,76 +312,81 @@ Correct:
             max_length + 2, 50
         )
 
-8. Apply formatting after populating report data.
+Additional formatting requirements:
 
-9. Store financial amounts as numeric Excel values.
+- Never write to merged placeholder cells.
+- Write only to the top-left cell of merged ranges.
+- Apply formatting after populating report data.
+- Store financial amounts as numeric values.
+- Convert missing numeric values to None.
+- Never write NaN or infinity into Excel.
+- Store percentages as numeric decimal fractions.
+- Use Excel percentage number formatting.
 
-10. Store percentages as numeric decimal values
-    when using Excel percentage formatting.
+Example:
 
-    Example:
+    0.1981 represents 19.81 percent.
 
-        0.1981 represents 19.81 percent.
+Do not multiply percentages by 100 when applying
+Excel percentage number formats.
 
-11. Do not multiply percentages by 100 when
-    applying Excel percentage number formats.
+Use FormulaRule and PatternFill for conditional
+formatting when required by the output schema.
 
-12. Apply conditional formatting according to
-    the supplied output schema.
+Import these classes explicitly when needed.
 
-13. Import FormulaRule when formula-based
-    conditional formatting is required.
+Apply conditional formatting only to report data rows.
 
-14. Save the workbook only after all formatting
-    has been applied.
-
-==================================================
-SECURITY RESTRICTIONS
-==================================================
-
-Only the following Python modules are permitted:
-
-{allowed_modules}
-
-1. Do not import any other modules.
-2. Do not access network services.
-3. Do not access credentials.
-4. Do not access environment variables.
-5. Do not execute operating system commands.
-6. Do not launch subprocesses.
-7. Do not modify source Excel files.
-8. Do not install packages.
-9. Do not use eval() or exec().
-10. Do not use dynamic imports.
-11. Do not delete files.
-12. Do not bypass security validation.
-13. Read input files only from input_dir.
-14. Write report.xlsx only inside output_dir.
+Save the workbook after all formatting is completed.
 
 ==================================================
-FINAL REVIEW
+6. SECURITY RESTRICTIONS
 ==================================================
 
-Before returning the generated Python code,
-review the complete script for:
+- Never access network services.
+- Never access credentials.
+- Never access environment variables.
+- Never execute operating system commands.
+- Never launch subprocesses.
+- Never modify source files.
+- Never install packages.
+- Never use eval().
+- Never use exec().
+- Never use dynamic imports.
+- Never delete files.
+- Never bypass security validation.
+- Read input files only from input_dir.
+- Write report.xlsx only inside output_dir.
 
-- Syntax errors
-- Invalid imports
+The execution engine is responsible for temporary
+script creation, execution and destruction.
+
+The generated script must not attempt to delete itself.
+
+==================================================
+7. FINAL REVIEW
+==================================================
+
+Before returning the Python script, review it for:
+
+- Prohibited imports
+- Invalid Python syntax
 - Undefined variables
-- Invalid DataFrame column access
-- Incorrect column mappings
-- Incorrect merge operations
-- MergedCell attribute errors
-- Incorrect percentage calculations
-- Missing required imports
-- Incorrect output filename
+- Incorrect DataFrame column names
+- Missing merge keys
+- Incorrect merge cardinality
+- Incorrect financial calculations
+- Invalid Excel formatting
+- MergedCell errors
+- Incorrect percentage formatting
 - Incorrect command-line arguments
+- Incorrect output filename
 
 Return only the complete executable Python script.
 """
 
     # ==================================================
-    # 2. PREPARE LLM MESSAGES
+    # PREPARE LLM MESSAGES
     # ==================================================
 
     messages = [
@@ -245,7 +401,7 @@ Return only the complete executable Python script.
     ]
 
     # ==================================================
-    # 3. HANDLE PREVIOUS RUNTIME ERROR
+    # OPTIONAL RUNTIME ERROR FEEDBACK
     # ==================================================
 
     if previous_code and runtime_error:
@@ -260,8 +416,7 @@ Return only the complete executable Python script.
         messages.append({
             "role": "user",
             "content": f"""
-The previously generated Python script failed
-during execution.
+The previous Python script failed during execution.
 
 RUNTIME ERROR:
 
@@ -271,30 +426,27 @@ Correct the complete Python script.
 
 Requirements:
 
-1. Resolve the reported runtime error.
-2. Review the entire script for similar errors.
-3. Preserve all original business rules.
-4. Preserve all financial calculations.
-5. Preserve the required output format.
-6. Use only permitted Python modules.
-7. Do not bypass security validation.
-8. Do not use itertuples().
-9. Use dictionary-style DataFrame column access.
-10. Handle merged Excel cells safely.
-11. Return the complete corrected Python script.
-12. Do not include Markdown code fences.
+- Resolve the reported runtime error.
+- Review the entire script for similar errors.
+- Preserve all original business rules.
+- Preserve all financial calculations.
+- Preserve the required Excel output format.
+- Use only permitted Python modules.
+- Do not bypass security validation.
+- Return the complete corrected Python script.
+- Do not include Markdown code fences.
 """
         })
 
     # ==================================================
-    # 4. CODE GENERATION AND VALIDATION LOOP
+    # GENERATION AND SELF-CORRECTION LOOP
     # ==================================================
 
-    for attempt in range(1, max_attempts + 1):
+    for attempt in range(1, MAX_ATTEMPTS + 1):
 
         print(
             f"\nGenerating Python code: "
-            f"Attempt {attempt}/{max_attempts}"
+            f"Attempt {attempt}/{MAX_ATTEMPTS}"
         )
 
         # ----------------------------------------------
@@ -306,89 +458,31 @@ Requirements:
             messages=messages
         )
 
-        code = (
-            response.choices[0].message.content or ""
-        ).strip()
+        choice = response.choices[0]
 
-        # ----------------------------------------------
-        # Remove Markdown code fences
-        # ----------------------------------------------
-
-        if (
-            code.startswith("```")
-            and code.endswith("```")
-        ):
-
-            code = "\n".join(
-                code.splitlines()[1:-1]
-            ).strip()
+        code = clean_generated_code(
+            choice.message.content
+        )
 
         try:
 
-            # ==========================================
-            # 5. VALIDATE EMPTY RESPONSE
-            # ==========================================
+            # ------------------------------------------
+            # Check for truncated responses
+            # ------------------------------------------
 
-            if not code:
+            if choice.finish_reason == "length":
 
                 raise ValueError(
-                    "LLM generated empty Python code"
+                    "LLM response was truncated. "
+                    "Generate a complete and more concise "
+                    "Python script."
                 )
 
-            # ==========================================
-            # 6. PYTHON SYNTAX VALIDATION
-            # ==========================================
+            # ------------------------------------------
+            # Validate generated code
+            # ------------------------------------------
 
-            tree = ast.parse(code)
-
-            compile(
-                tree,
-                "<generated_code>",
-                "exec"
-            )
-
-            print(
-                "Python syntax validation successful"
-            )
-
-            # ==========================================
-            # 7. PANDAS CODE QUALITY VALIDATION
-            # ==========================================
-
-            for node in ast.walk(tree):
-
-                if isinstance(node, ast.Call):
-
-                    if isinstance(
-                        node.func,
-                        ast.Attribute
-                    ):
-
-                        if node.func.attr == "itertuples":
-
-                            raise ValueError(
-                                "itertuples() is prohibited. "
-                                "Use iterrows() and "
-                                "dictionary-style access."
-                            )
-
-            print(
-                "Pandas code quality validation successful"
-            )
-
-            # ==========================================
-            # 8. SECURITY VALIDATION
-            # ==========================================
-
-            validate_code(code)
-
-            print(
-                "Security validation successful"
-            )
-
-            # ==========================================
-            # 9. RETURN VALIDATED CODE
-            # ==========================================
+            validate_generated_code(code)
 
             print(
                 "Python code generation completed"
@@ -398,9 +492,9 @@ Requirements:
 
         except (SyntaxError, ValueError) as error:
 
-            # ==========================================
-            # 10. PREPARE VALIDATION ERROR
-            # ==========================================
+            # ------------------------------------------
+            # Prepare actionable error feedback
+            # ------------------------------------------
 
             if isinstance(error, SyntaxError):
 
@@ -417,24 +511,23 @@ Requirements:
                 )
 
             print("\nCode validation failed")
-
             print(error_message)
 
-            # ==========================================
-            # 11. CHECK MAXIMUM ATTEMPTS
-            # ==========================================
+            # ------------------------------------------
+            # Stop after maximum attempts
+            # ------------------------------------------
 
-            if attempt == max_attempts:
+            if attempt == MAX_ATTEMPTS:
 
                 raise RuntimeError(
                     "LLM failed to generate valid Python "
-                    f"code after {max_attempts} attempts.\n"
+                    f"code after {MAX_ATTEMPTS} attempts.\n"
                     f"Last error: {error_message}"
                 ) from error
 
-            # ==========================================
-            # 12. SEND FAILED CODE BACK TO LLM
-            # ==========================================
+            # ------------------------------------------
+            # Send failed code back to LLM
+            # ------------------------------------------
 
             messages.append({
                 "role": "assistant",
@@ -450,29 +543,30 @@ VALIDATION ERROR:
 
 {error_message}
 
-Correct the complete Python script.
-
-ALLOWED MODULES:
+ALLOWED PYTHON MODULES:
 
 {allowed_modules}
 
-MANDATORY REQUIREMENTS:
+Correct the entire Python script.
+
+Mandatory requirements:
 
 1. Resolve the reported validation error.
-2. Remove prohibited imports.
+2. Remove all prohibited imports.
 3. Use only permitted Python modules.
-4. Never use itertuples().
-5. Use iterrows() for DataFrame row iteration.
-6. Use dictionary-style column access.
-7. Never access column_letter from merged cells.
-8. Use get_column_letter() with numeric indexes.
-9. Preserve all original business rules.
-10. Preserve all financial calculations.
-11. Preserve the required Excel output format.
-12. Do not bypass security validation.
-13. Return the complete corrected Python script.
-14. Do not return only the corrected lines.
-15. Do not include Markdown code fences.
+4. Use pathlib instead of os.
+5. Use math instead of numpy.
+6. Use sys.argv instead of argparse.
+7. Never use itertuples().
+8. Use dictionary-style DataFrame column access.
+9. Use get_column_letter() for Excel column indexes.
+10. Preserve all business rules.
+11. Preserve all financial calculations.
+12. Preserve the required Excel output format.
+13. Do not bypass security validation.
+14. Return the complete corrected Python script.
+15. Do not return only corrected lines.
+16. Do not include Markdown code fences.
 """
             })
 
