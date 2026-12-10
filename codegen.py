@@ -893,6 +893,20 @@ For numeric conversion:
 - Reject invalid nonblank numeric values.
 - Never write NaN or infinity to Excel.
 
+MANDATORY DATAFRAME COLUMN OWNERSHIP:
+
+- Track which columns belong to each DataFrame.
+- Never access columns belonging to another DataFrame.
+- Validate column availability before numeric conversion.
+- Perform numeric conversion separately for each
+  source DataFrame.
+- Do not assume that columns exist before a merge.
+- Track the resulting schema after every merge,
+  rename, groupby and aggregation.
+- Never silently skip missing mandatory columns.
+- Never use errors="coerce" to hide invalid
+  nonblank financial amounts.
+
 ==================================================
 9. EXCEL REPORT GENERATION
 ==================================================
