@@ -131,3 +131,19 @@ handled execution failures.
 - Ensure all required libraries are imported.
 - Review the entire script before returning it.
 - Return complete executable Python code.
+
+## Excel Formatting Rules
+
+- The report contains merged header cells.
+- Never access column_letter directly from a cell.
+- Never use col[0].column_letter.
+- Use openpyxl.utils.get_column_letter() with
+  the numeric column index.
+- Use enumerate(ws.columns, start=1) when
+  calculating column widths.
+- Ignore cells with None values when calculating
+  column widths.
+- Do not assign values to merged placeholder cells.
+- Write values only to the top-left cell of a
+  merged range.
+- Apply column widths after populating report data.
