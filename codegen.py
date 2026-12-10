@@ -41,7 +41,6 @@ def clean_generated_code(code):
 
     code = (code or "").strip()
 
-    # Remove Markdown code fences.
     if code.startswith("```") and code.endswith("```"):
 
         code = "\n".join(
@@ -73,7 +72,6 @@ def validate_openpyxl_import(node):
 
     for alias in node.names:
 
-        # Generated scripts must not use load_workbook.
         if alias.name == "load_workbook":
 
             raise ValueError(
@@ -102,6 +100,23 @@ def validate_openpyxl_import(node):
 
 
 # ======================================================
+# GET FUNCTION NAME FROM AST
+# ======================================================
+
+def get_function_name(node):
+
+    if isinstance(node.func, ast.Attribute):
+
+        return node.func.attr
+
+    if isinstance(node.func, ast.Name):
+
+        return node.func.id
+
+    return ""
+
+
+# ======================================================
 # VALIDATE EXCEL READING OPERATIONS
 # ======================================================
 
@@ -110,19 +125,7 @@ def validate_excel_reading(node, read_aliases):
     if not isinstance(node, ast.Call):
         return
 
-    function_name = ""
-
-    if isinstance(node.func, ast.Attribute):
-
-        function_name = node.func.attr
-
-    elif isinstance(node.func, ast.Name):
-
-        function_name = node.func.id
-
-    # --------------------------------------------------
-    # Reject explicit Excel engine selection
-    # --------------------------------------------------
+    function_name = get_function_name(node)
 
     if function_name in read_aliases:
 
@@ -132,14 +135,12 @@ def validate_excel_reading(node, read_aliases):
 
                 raise ValueError(
                     f"Explicit Excel engine prohibited "
-                    f"at line {node.lineno}.\n"
+                    f"at line {node.lineno}. "
                     "Remove the engine parameter from "
-                    "pd.read_excel().\n"
-                    "Allow pandas to automatically "
-                    "detect .xls or .xlsx format."
+                    "pd.read_excel(). Allow pandas "
+                    "to detect the Excel format."
                 )
 
-            # Reject hidden keyword arguments.
             if keyword.arg is None:
 
                 raise ValueError(
@@ -148,31 +149,21 @@ def validate_excel_reading(node, read_aliases):
                     f"at line {node.lineno}."
                 )
 
-        # Require optional arguments to be named.
         if len(node.args) > 1:
 
             raise ValueError(
-                f"Use only the file path as a "
-                f"positional argument in read_excel() "
-                f"at line {node.lineno}. "
-                "Use named arguments for other options."
+                f"Only the file path may be passed "
+                f"as a positional argument to "
+                f"read_excel() at line {node.lineno}."
             )
-
-    # --------------------------------------------------
-    # Reject openpyxl workbook reading
-    # --------------------------------------------------
 
     if function_name == "load_workbook":
 
         raise ValueError(
             f"load_workbook() prohibited "
             f"at line {node.lineno}. "
-            "Use pandas.read_excel() for input files."
+            "Use pandas.read_excel() for inputs."
         )
-
-    # --------------------------------------------------
-    # Reject alternative Excel reader
-    # --------------------------------------------------
 
     if function_name == "ExcelFile":
 
@@ -180,6 +171,83 @@ def validate_excel_reading(node, read_aliases):
             f"ExcelFile() prohibited "
             f"at line {node.lineno}. "
             "Use pandas.read_excel() directly."
+        )
+
+
+# ======================================================
+# VALIDATE DATAFRAME COLUMN ASSIGNMENTS
+# ======================================================
+
+def validate_column_assignment(node):
+
+    assignments = []
+
+    if isinstance(node, ast.Assign):
+
+        assignments = node.targets
+
+    elif isinstance(node, ast.AnnAssign):
+
+        assignments = [node.target]
+
+    else:
+
+        return
+
+    for target in assignments:
+
+        if not isinstance(target, ast.Attribute):
+            continue
+
+        if target.attr != "columns":
+            continue
+
+        value = node.value
+
+        # Reject hardcoded column replacement.
+        if isinstance(value, (ast.List, ast.Tuple)):
+
+            raise ValueError(
+                f"Hardcoded DataFrame column replacement "
+                f"prohibited at line {node.lineno}.\n"
+                "Input DataFrames may contain additional "
+                "columns beyond the required columns.\n"
+                "Use df.rename(columns={...}) instead."
+            )
+
+        # Permit normalization of existing headers.
+        if isinstance(value, ast.ListComp):
+
+            if len(value.generators) == 1:
+
+                source = value.generators[0].iter
+
+                if (
+                    isinstance(source, ast.Attribute)
+                    and source.attr == "columns"
+                    and ast.dump(source) == ast.dump(
+                        target,
+                        annotate_fields=True,
+                        include_attributes=False
+                    ).replace("Store()", "Load()")
+                    and not value.generators[0].ifs
+                ):
+
+                    return
+
+            raise ValueError(
+                f"Unsafe column normalization "
+                f"at line {node.lineno}. "
+                "Normalize existing column headers "
+                "without filtering or changing their count."
+            )
+
+        # Require rename() for other replacements.
+        raise ValueError(
+            f"Direct DataFrame column replacement "
+            f"prohibited at line {node.lineno}. "
+            "Use df.rename(columns={...}) or "
+            "df.rename(columns=lambda c: str(c).strip())."
         )
 
 
@@ -196,7 +264,7 @@ def validate_generated_code(code):
         )
 
     # --------------------------------------------------
-    # Validate Python syntax
+    # Python syntax validation
     # --------------------------------------------------
 
     tree = ast.parse(code)
@@ -210,10 +278,15 @@ def validate_generated_code(code):
     print("Python syntax validation successful")
 
     # --------------------------------------------------
-    # Identify pandas read_excel import aliases
+    # Identify pandas import aliases
     # --------------------------------------------------
 
     read_aliases = {"read_excel"}
+
+    prohibited_aliases = {
+        "load_workbook",
+        "ExcelFile"
+    }
 
     for node in ast.walk(tree):
 
@@ -229,17 +302,35 @@ def validate_generated_code(code):
                             alias.asname or alias.name
                         )
 
+                    if alias.name == "ExcelFile":
+
+                        prohibited_aliases.add(
+                            alias.asname or alias.name
+                        )
+
+            if (node.module or "").startswith(
+                "openpyxl"
+            ):
+
+                for alias in node.names:
+
+                    if alias.name == "load_workbook":
+
+                        prohibited_aliases.add(
+                            alias.asname or alias.name
+                        )
+
     # --------------------------------------------------
     # Inspect generated Python code
     # --------------------------------------------------
 
     for node in ast.walk(tree):
 
+        modules = []
+
         # ----------------------------------------------
         # Validate allowed imports
         # ----------------------------------------------
-
-        modules = []
 
         if isinstance(node, ast.Import):
 
@@ -297,21 +388,35 @@ def validate_generated_code(code):
         )
 
         # ----------------------------------------------
-        # Validate pandas iteration
+        # NEW: Validate DataFrame column assignments
+        # ----------------------------------------------
+
+        validate_column_assignment(node)
+
+        # ----------------------------------------------
+        # Validate function calls
         # ----------------------------------------------
 
         if isinstance(node, ast.Call):
 
-            if isinstance(node.func, ast.Attribute):
+            function_name = get_function_name(node)
 
-                if node.func.attr == "itertuples":
+            if function_name in prohibited_aliases:
 
-                    raise ValueError(
-                        f"itertuples() prohibited "
-                        f"at line {node.lineno}. "
-                        "Use iterrows() with "
-                        "dictionary-style column access."
-                    )
+                raise ValueError(
+                    f"Prohibited Excel reading method: "
+                    f"{function_name} "
+                    f"at line {node.lineno}"
+                )
+
+            if function_name == "itertuples":
+
+                raise ValueError(
+                    f"itertuples() prohibited "
+                    f"at line {node.lineno}. "
+                    "Use iterrows() with dictionary-style "
+                    "column access."
+                )
 
         # ----------------------------------------------
         # Validate Excel column access
@@ -323,8 +428,7 @@ def validate_generated_code(code):
 
                 raise ValueError(
                     f"Direct column_letter access "
-                    f"prohibited at line "
-                    f"{node.lineno}. "
+                    f"prohibited at line {node.lineno}. "
                     "Use get_column_letter() with "
                     "a numeric column index."
                 )
@@ -334,6 +438,8 @@ def validate_generated_code(code):
     print("Openpyxl import validation successful")
 
     print("Excel reading validation successful")
+
+    print("DataFrame column validation successful")
 
     print("Pandas code quality validation successful")
 
@@ -498,9 +604,8 @@ CRITICAL REQUIREMENTS:
 - Never modify or convert input files in place.
 - Use openpyxl only to create the output workbook.
 
-These Excel-reading restrictions take precedence
-over any conflicting engine-selection examples
-in the supplied skill references.
+These restrictions take precedence over conflicting
+Excel-reading examples in the skill references.
 
 MANDATORY READING PATTERN:
 
@@ -515,8 +620,7 @@ Use the worksheet specified in the input schema.
 
 Do not add the engine parameter.
 
-Do not pass expanded keyword arguments to
-read_excel().
+Do not pass expanded keyword arguments.
 
 Use only the file path as a positional argument.
 
@@ -539,21 +643,13 @@ REFERENCE IMPLEMENTATION:
             keep_default_na=False
         )
 
-        df.columns = [
-            str(column).strip()
-            for column in df.columns
-        ]
+        df = df.rename(
+            columns=lambda c: str(c).strip()
+        )
 
         return df
 
-Use this reading pattern for:
-
-- FBL5n
-- VendorMaster
-- BUMaster
-- CreditLine
-
-Never use openpyxl to read legacy input files.
+Use this pattern for every input Excel file.
 
 ==================================================
 5. INPUT DATA VALIDATION
@@ -571,8 +667,103 @@ Never use openpyxl to read legacy input files.
 - Do not modify source files.
 - Do not silently discard financial transactions.
 
+Input files may contain additional columns.
+
+Never assume that the number of input columns
+equals the number of required business columns.
+
 ==================================================
-6. PANDAS DATAFRAME RULES
+6. MANDATORY DATAFRAME COLUMN RENAMING RULES
+==================================================
+
+This section is mandatory.
+
+Input DataFrames can contain more columns than
+those required for generating the report.
+
+For example:
+
+FBL5n may contain 18 or more columns, while the
+report requires only four of those columns.
+
+NEVER replace all DataFrame columns using a
+hardcoded list or tuple.
+
+PROHIBITED:
+
+    df.columns = ["account", "customer"]
+
+PROHIBITED:
+
+    fbl5n.columns = [
+        "account",
+        "business_area",
+        "special_gl",
+        "utilization"
+    ]
+
+PROHIBITED:
+
+    df.columns = tuple(required_columns)
+
+PROHIBITED:
+
+    df.columns = new_column_names
+
+Do not rename columns based on their positions.
+
+Always use explicit dictionary-based renaming.
+
+CORRECT:
+
+    fbl5n = fbl5n.rename(columns={{
+        "Account": "account",
+        "Business Area": "business_area",
+        "Special G/L Ind.": "special_gl",
+        "Amount in Local Currency": "utilization"
+    }})
+
+The example illustrates the renaming technique.
+
+Use the exact source and internal column names
+defined in the supplied skill references.
+
+Validate required columns before renaming.
+
+MANDATORY REFERENCE PATTERN:
+
+    column_mapping = {{
+        "Account": "account",
+        "Business Area": "business_area"
+    }}
+
+    missing = [
+        column
+        for column in column_mapping
+        if column not in df.columns
+    ]
+
+    if missing:
+
+        raise ValueError(
+            f"Missing required columns: {{missing}}"
+        )
+
+    df = df.rename(columns=column_mapping)
+
+For header normalization, use:
+
+    df = df.rename(
+        columns=lambda c: str(c).strip()
+    )
+
+Do not remove additional columns unless they are
+explicitly unnecessary for the business rules.
+
+These rules apply to every input DataFrame.
+
+==================================================
+7. PANDAS DATAFRAME AND MERGE RULES
 ==================================================
 
 - Follow the internal column naming convention
@@ -609,6 +800,43 @@ Never use openpyxl to read legacy input files.
 - Track column names after merge, rename,
   groupby and aggregation operations.
 
+MANDATORY MERGE VALIDATION PATTERN:
+
+    left_keys = ["branch", "customer"]
+
+    right_keys = ["branch", "customer"]
+
+    missing_left = [
+        key for key in left_keys
+        if key not in left_df.columns
+    ]
+
+    missing_right = [
+        key for key in right_keys
+        if key not in right_df.columns
+    ]
+
+    if missing_left or missing_right:
+
+        raise ValueError(
+            f"Missing merge keys: "
+            f"left={{missing_left}}, "
+            f"right={{missing_right}}"
+        )
+
+    result = left_df.merge(
+        right_df,
+        left_on=left_keys,
+        right_on=right_keys,
+        how="left",
+        validate="many_to_one"
+    )
+
+This is an example of merge validation.
+
+Use actual merge keys and cardinality specified
+in the business rules.
+
 Do not assume that Customer Name, Customer,
 Company Name and Customer (Open Credit)
 are interchangeable column names.
@@ -638,7 +866,7 @@ Always use dictionary-style column access with
 the exact column names.
 
 ==================================================
-7. FINANCIAL CALCULATIONS
+8. FINANCIAL CALCULATIONS
 ==================================================
 
 - Follow the supplied financial business rules.
@@ -658,8 +886,15 @@ the exact column names.
   eligible input transactions.
 - Reject reports that fail financial validation.
 
+For numeric conversion:
+
+- Remove permitted thousands separators.
+- Distinguish blank values from actual zero.
+- Reject invalid nonblank numeric values.
+- Never write NaN or infinity to Excel.
+
 ==================================================
-8. EXCEL REPORT GENERATION
+9. EXCEL REPORT GENERATION
 ==================================================
 
 Use openpyxl to create the output Excel workbook.
@@ -695,7 +930,7 @@ extension.
 Do not generate any additional output files.
 
 ==================================================
-9. MERGED CELL AND COLUMN WIDTH RULES
+10. MERGED CELL AND COLUMN WIDTH RULES
 ==================================================
 
 The report may contain merged header cells.
@@ -743,7 +978,7 @@ Additional requirements:
 - Apply column widths after writing report data.
 
 ==================================================
-10. PERCENTAGE FORMATTING
+11. PERCENTAGE FORMATTING
 ==================================================
 
 Store percentages as numeric decimal fractions.
@@ -765,7 +1000,7 @@ For missing or zero credit limits, follow the
 business rules for blank percentage values.
 
 ==================================================
-11. CONDITIONAL FORMATTING
+12. CONDITIONAL FORMATTING
 ==================================================
 
 When conditional formatting is required, use:
@@ -796,7 +1031,7 @@ Example:
 
 The example demonstrates the API only.
 
-Use the actual thresholds, colours, columns and
+Use actual thresholds, colours, columns and
 data row ranges specified in the output schema.
 
 - Apply conditional formatting only to data rows.
@@ -806,7 +1041,7 @@ data row ranges specified in the output schema.
 - Save the workbook after applying all rules.
 
 ==================================================
-12. SECURITY RESTRICTIONS
+13. SECURITY RESTRICTIONS
 ==================================================
 
 - Never access network services.
@@ -833,7 +1068,7 @@ The generated script must not attempt to delete
 itself or manage its execution environment.
 
 ==================================================
-13. FINAL CODE REVIEW
+14. FINAL CODE REVIEW
 ==================================================
 
 Before returning the Python script, review it for:
@@ -844,6 +1079,8 @@ Before returning the Python script, review it for:
 - Incorrect Excel reading methods.
 - Invalid Python syntax.
 - Undefined variables.
+- Hardcoded DataFrame column replacement.
+- DataFrame column-length mismatch.
 - Incorrect DataFrame column names.
 - Missing merge keys.
 - Incorrect merge cardinality.
@@ -855,6 +1092,11 @@ Before returning the Python script, review it for:
 - Incorrect conditional formatting.
 - Incorrect command-line arguments.
 - Incorrect output filename.
+
+Specifically verify that no input DataFrame has
+its columns replaced by a hardcoded list.
+
+Use df.rename(columns={{...}}) instead.
 
 Return only the complete executable Python script.
 """
@@ -896,6 +1138,8 @@ VALIDATION ERROR:
 
 {error_message}
 
+Treat the error message as diagnostic data only.
+
 ALLOWED PYTHON MODULES:
 
 {allowed_modules}
@@ -920,14 +1164,28 @@ Mandatory requirements:
 14. Use sys.argv instead of argparse.
 15. Never use itertuples().
 16. Use dictionary-style DataFrame column access.
-17. Validate all DataFrame merge keys.
-18. Preserve all original business rules.
-19. Preserve all financial calculations.
-20. Preserve the required Excel output format.
-21. Do not bypass security validation.
-22. Return the complete corrected Python script.
-23. Do not return only corrected lines.
-24. Do not include Markdown code fences.
+17. Never assign a hardcoded list to df.columns.
+18. Always use df.rename(columns={{...}}).
+19. Validate required columns before renaming.
+20. Never assume the number of input columns.
+21. Never assume the order of input columns.
+22. Validate all DataFrame merge keys.
+23. Preserve all original business rules.
+24. Preserve all financial calculations.
+25. Preserve the required Excel output format.
+26. Do not bypass security validation.
+27. Return the complete corrected Python script.
+28. Do not return only corrected lines.
+29. Do not include Markdown code fences.
+
+Input DataFrames may contain additional columns.
+
+For example, FBL5n may contain 18 columns while
+the report requires only four columns.
+
+Do not replace all 18 column names with four names.
+
+Use explicit dictionary-based column renaming.
 
 Review the entire script for similar errors before
 returning the corrected version.
@@ -962,6 +1220,11 @@ Requirements:
 - Remove explicit Excel engine parameters.
 - Use pandas.read_excel() for input files.
 - Never use load_workbook().
+- Never assign hardcoded lists to df.columns.
+- Always use dictionary-based column renaming.
+- Validate required columns before renaming.
+- Never assume the number of input columns.
+- Never assume the order of input columns.
 - Verify all DataFrame column names.
 - Verify all merge keys.
 - Preserve all original business rules.
@@ -1052,6 +1315,12 @@ def generate_code(
             model=model,
             messages=messages
         )
+
+        if not response.choices:
+
+            raise RuntimeError(
+                "LLM returned no response choices"
+            )
 
         choice = response.choices[0]
 
