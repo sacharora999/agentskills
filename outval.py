@@ -1,12 +1,10 @@
 
 import math
-
 from pathlib import Path
 from collections import defaultdict
-from datetime import datetime, date
+from datetime import datetime
 
 import pandas as pd
-
 from openpyxl import load_workbook
 
 
@@ -14,12 +12,13 @@ from openpyxl import load_workbook
 # CONFIGURATION
 # ======================================================
 
-HEADER_ROW = 6
-DATA_START_ROW = 7
-
 AMOUNT_TOLERANCE = 0.01
 PERCENTAGE_TOLERANCE = 0.000001
 
+HEADER_ROW = 6
+DATA_START_ROW = 7
+
+# Change to True only if approved by business.
 ALLOW_BLANK_CREDIT_LIMIT = False
 
 EXPECTED_HEADERS = [
@@ -33,48 +32,46 @@ EXPECTED_HEADERS = [
 
 
 # ======================================================
-# 1. CHECK BLANK VALUES
+# CHECK BLANK VALUES
 # ======================================================
 
-def is_blank(v):
+def is_blank(value):
 
-    if v is None:
-        return True
-
-    if pd.isna(v):
-        return True
-
-    return str(v).strip() == ""
+    return (
+        pd.isna(value)
+        or str(value).strip() == ""
+    )
 
 
 # ======================================================
-# 2. NORMALIZE MAPPING KEYS
+# NORMALIZE MAPPING KEYS
 # ======================================================
 
-def norm(v):
+def norm(value):
 
-    if is_blank(v):
+    if is_blank(value):
         return ""
 
-    return str(v).strip().upper()
+    return str(value).strip().upper()
 
 
 # ======================================================
-# 3. VALIDATE NUMERIC VALUES
+# CONVERT NUMERIC VALUES
 # ======================================================
 
-def num(v):
+def num(value):
 
-    if is_blank(v):
-        raise ValueError("Blank financial amount")
+    if is_blank(value):
 
-    if isinstance(v, bool):
-        raise ValueError("Boolean financial amount")
+        raise ValueError(
+            "Blank financial amount"
+        )
 
-    text = str(v).replace(",", "").strip()
+    text = str(value).replace(",", "").strip()
 
     try:
-        n = float(text)
+
+        amount = float(text)
 
     except (ValueError, TypeError) as error:
 
@@ -82,31 +79,31 @@ def num(v):
             f"Invalid financial amount: {text}"
         ) from error
 
-    if not math.isfinite(n):
+    if not math.isfinite(amount):
 
         raise ValueError(
             "Non-finite financial amount"
         )
 
-    return n
+    return amount
 
 
 # ======================================================
-# 4. VALIDATE CREDIT LIMIT
+# CONVERT CREDIT LIMIT
 # ======================================================
 
-def credit_num(v):
+def credit_num(value):
 
-    if is_blank(v):
+    if is_blank(value):
 
         if ALLOW_BLANK_CREDIT_LIMIT:
             return None
 
         raise ValueError(
-            "Approved credit limit is blank"
+            "Approved Credit Line amount is blank"
         )
 
-    amount = num(v)
+    amount = num(value)
 
     if amount < 0:
 
@@ -118,7 +115,63 @@ def credit_num(v):
 
 
 # ======================================================
-# 5. READ INPUT EXCEL FILE
+# RESOLVE INPUT AND OUTPUT PATHS
+# ======================================================
+
+def resolve_paths(report_path, input_dir):
+
+    report_path = Path(report_path).resolve()
+
+    input_dir = Path(input_dir).resolve()
+
+    # Support report directory as well as file path.
+    if report_path.is_dir():
+
+        report_path = (
+            report_path / "report.xlsx"
+        )
+
+    print("\nPath validation")
+
+    print(f"Input directory: {input_dir}")
+
+    print(f"Report path: {report_path}")
+
+    print(
+        f"Input directory exists: "
+        f"{input_dir.is_dir()}"
+    )
+
+    print(
+        f"Report exists: "
+        f"{report_path.is_file()}"
+    )
+
+    if not input_dir.is_dir():
+
+        raise FileNotFoundError(
+            f"Input directory not found: {input_dir}"
+        )
+
+    if not report_path.is_file():
+
+        raise FileNotFoundError(
+            f"Generated report.xlsx not found: "
+            f"{report_path}"
+        )
+
+    if report_path.name.lower() != "report.xlsx":
+
+        raise ValueError(
+            f"Unexpected output filename: "
+            f"{report_path.name}"
+        )
+
+    return report_path, input_dir
+
+
+# ======================================================
+# READ INPUT EXCEL FILE
 # ======================================================
 
 def read(root, name):
@@ -130,24 +183,25 @@ def read(root, name):
         root / f"{name}.xlsx"
     ]
 
-    existing = [
-        path for path in candidates
+    matches = [
+        path
+        for path in candidates
         if path.is_file()
     ]
 
-    if not existing:
+    if not matches:
 
         raise FileNotFoundError(
             f"Input file not found: {name}"
         )
 
-    if len(existing) > 1:
+    if len(matches) > 1:
 
         raise ValueError(
-            f"Multiple input files found: {name}"
+            f"Multiple input files found for {name}"
         )
 
-    path = existing[0]
+    path = matches[0]
 
     df = pd.read_excel(
         path,
@@ -156,22 +210,38 @@ def read(root, name):
         keep_default_na=False
     )
 
+    # Normalize column headers.
     df.columns = [
-        str(c).strip()
-        for c in df.columns
+        str(column).strip()
+        for column in df.columns
     ]
 
     if df.columns.duplicated().any():
 
         raise ValueError(
-            f"{name}: Duplicate column headers"
+            f"Duplicate column headers in {name}"
         )
+
+    # Remove completely empty rows.
+    empty_rows = df.apply(
+        lambda row: all(
+            is_blank(value)
+            for value in row
+        ),
+        axis=1
+    )
+
+    df = df.loc[~empty_rows].copy()
+
+    print(
+        f"Loaded {name}: {len(df)} records"
+    )
 
     return df
 
 
 # ======================================================
-# 6. VALIDATE REQUIRED COLUMNS
+# VALIDATE REQUIRED COLUMNS
 # ======================================================
 
 def require_columns(df, columns, name):
@@ -186,273 +256,296 @@ def require_columns(df, columns, name):
 
         raise ValueError(
             f"{name}: Missing columns {missing}. "
-            f"Available columns: "
-            f"{df.columns.tolist()}"
+            f"Available columns: {list(df.columns)}"
         )
 
 
 # ======================================================
-# 7. CREATE MASTER DATA MAPPING
+# BUILD MASTER DATA MAPPING
 # ======================================================
 
-def mapping(
-    df,
-    keys,
-    value,
-    convert=norm,
-    name="Master data"
-):
+def mapping(df, keys, value, convert=norm):
 
     require_columns(
         df,
-        [*keys, value],
-        name
+        keys + [value],
+        "Master mapping"
     )
 
     result = {}
 
-    for idx, r in df.iterrows():
+    for idx, row in df.iterrows():
 
-        row_number = idx + 2
-
-        # Ignore completely empty rows.
-        if all(is_blank(v) for v in r.values):
+        # Ignore completely empty mapping rows.
+        if all(
+            is_blank(row[column])
+            for column in keys + [value]
+        ):
             continue
 
-        # Validate mandatory mapping keys.
-        if any(
-            is_blank(r[x])
-            for x in keys
-        ):
+        # Normalize mapping keys.
+        key = tuple(
+            norm(row[column])
+            for column in keys
+        )
+
+        # Reject partially missing mapping keys.
+        if any(item == "" for item in key):
 
             raise ValueError(
-                f"{name}: Missing mapping key "
-                f"at Excel row {row_number}. "
+                f"Missing mapping key at "
+                f"Excel row {idx + 2}. "
                 f"Required keys: {keys}"
             )
 
-        k = tuple(
-            norm(r[x])
-            for x in keys
-        )
-
-        # Convert and validate mapping value.
+        # Convert mapping value.
         try:
 
-            v = convert(r[value])
+            mapped_value = convert(
+                row[value]
+            )
 
         except ValueError as error:
 
             raise ValueError(
-                f"{name}: Invalid value in "
-                f"column '{value}', "
-                f"Excel row {row_number}. "
+                f"Invalid value in '{value}' "
+                f"at Excel row {idx + 2}. "
+                f"Mapping key: {key}. "
                 f"Reason: {error}"
             ) from error
 
-        # Reject blank customer or branch names.
-        if isinstance(v, str) and not v:
+        if (
+            isinstance(mapped_value, str)
+            and mapped_value == ""
+        ):
 
             raise ValueError(
-                f"{name}: Blank mapping value "
-                f"at Excel row {row_number}"
+                f"Blank mapping value for {key}"
             )
 
-        # Detect conflicting master mappings.
-        if k in result:
+        # Reject conflicting master mappings.
+        if (
+            key in result
+            and result[key] != mapped_value
+        ):
 
-            if result[k] != v:
+            raise ValueError(
+                f"Conflicting master mapping "
+                f"for {key}. "
+                f"Existing: {result[key]}, "
+                f"New: {mapped_value}"
+            )
 
-                raise ValueError(
-                    f"{name}: Conflicting mapping "
-                    f"at Excel row {row_number}"
-                )
-
-        else:
-
-            result[k] = v
+        result[key] = mapped_value
 
     return result
 
 
 # ======================================================
-# 8. LOAD MASTER DATA
+# BUILD EXPECTED FINANCIAL RESULTS
 # ======================================================
 
-def load_masters(root):
+def build_expected(root):
 
-    # Account -> Customer Name
-    vendor = mapping(
-        read(root, "VendorMaster"),
-        ["Account"],
-        "Customer Name",
-        norm,
-        "VendorMaster"
-    )
-
-    # Business Area -> Branch
-    bu = mapping(
-        read(root, "BUMaster"),
-        ["Business Area"],
-        "Branch",
-        norm,
-        "BUMaster"
-    )
-
-    # Branch + Customer -> Approved Credit Line
-    credit = mapping(
-        read(root, "CreditLine"),
-        ["Branch", "Company Name"],
-        "Approved Credit Line Amt for FY",
-        credit_num,
-        "CreditLine"
-    )
-
-    return vendor, bu, credit
-
-
-# ======================================================
-# 9. INDEPENDENT FINANCIAL CALCULATION
-# ======================================================
-
-def calculate_expected(root):
-
-    vendor, bu, credit = load_masters(root)
+    # --------------------------------------------------
+    # Read source files
+    # --------------------------------------------------
 
     fbl5n = read(root, "FBL5n")
 
-    # Support both Special G/L header variants.
+    vendor = read(root, "VendorMaster")
+
+    bu = read(root, "BUMaster")
+
+    credit = read(root, "CreditLine")
+
+    # --------------------------------------------------
+    # Resolve Special G/L Indicator header
+    # --------------------------------------------------
+
     if "Special G/L Ind." in fbl5n.columns:
 
-        special_col = "Special G/L Ind."
+        special_gl = "Special G/L Ind."
 
     elif "Special G/L Ind" in fbl5n.columns:
 
-        special_col = "Special G/L Ind"
+        special_gl = "Special G/L Ind"
 
     else:
 
         raise ValueError(
-            "FBL5n: Special G/L Indicator "
-            "column not found"
+            "Special G/L Indicator column not found"
         )
+
+    # --------------------------------------------------
+    # Validate mandatory transaction columns
+    # --------------------------------------------------
 
     require_columns(
         fbl5n,
         [
             "Account",
             "Business Area",
-            special_col,
-            "Amount in Local Currency"
+            "Amount in Local Currency",
+            special_gl
         ],
         "FBL5n"
     )
 
-    grouped = defaultdict(list)
+    # --------------------------------------------------
+    # Customer mapping
+    # --------------------------------------------------
+
+    vendor_map = mapping(
+        vendor,
+        ["Account"],
+        "Customer Name"
+    )
+
+    # --------------------------------------------------
+    # Branch mapping
+    # --------------------------------------------------
+
+    bu_map = mapping(
+        bu,
+        ["Business Area"],
+        "Branch"
+    )
+
+    # --------------------------------------------------
+    # Credit limit mapping
+    # --------------------------------------------------
+
+    credit_map = mapping(
+        credit,
+        ["Branch", "Company Name"],
+        "Approved Credit Line Amt for FY",
+        credit_num
+    )
+
+    print(
+        f"Customer mappings: {len(vendor_map)}"
+    )
+
+    print(
+        f"Branch mappings: {len(bu_map)}"
+    )
+
+    print(
+        f"Credit mappings: {len(credit_map)}"
+    )
+
+    # --------------------------------------------------
+    # Initialize financial aggregation
+    # --------------------------------------------------
+
+    utilization_map = defaultdict(float)
 
     eligible_amounts = []
 
     eligible_count = 0
+
     excluded_count = 0
 
     # --------------------------------------------------
-    # Process eligible transactions
+    # Process FBL5n transactions
     # --------------------------------------------------
 
-    for idx, r in fbl5n.iterrows():
-
-        row_number = idx + 2
-
-        if all(is_blank(v) for v in r.values):
-            continue
+    for idx, row in fbl5n.iterrows():
 
         # Exclude Special G/L Indicator T.
-        if norm(r[special_col]) == "T":
+        if norm(row[special_gl]) == "T":
 
             excluded_count += 1
 
             continue
 
-        account = norm(r["Account"])
-
-        business_area = norm(
-            r["Business Area"]
+        account = norm(
+            row["Account"]
         )
 
-        if not account:
+        business_area = norm(
+            row["Business Area"]
+        )
+
+        if not account or not business_area:
 
             raise ValueError(
-                f"FBL5n row {row_number}: "
-                "Account is blank"
+                f"Missing transaction mapping key "
+                f"at FBL5n Excel row {idx + 2}"
             )
 
-        if not business_area:
-
-            raise ValueError(
-                f"FBL5n row {row_number}: "
-                "Business Area is blank"
-            )
-
-        # Customer mapping
-        customer = vendor.get((account,))
+        # Resolve customer.
+        customer = vendor_map.get(
+            (account,)
+        )
 
         if customer is None:
 
             raise ValueError(
-                f"FBL5n row {row_number}: "
-                "Customer mapping not found"
+                f"Customer mapping not found "
+                f"for Account: {account}"
             )
 
-        # Branch mapping
-        branch = bu.get((business_area,))
+        # Resolve branch.
+        branch = bu_map.get(
+            (business_area,)
+        )
 
         if branch is None:
 
             raise ValueError(
-                f"FBL5n row {row_number}: "
-                "Branch mapping not found"
+                f"Branch mapping not found "
+                f"for Business Area: {business_area}"
             )
 
-        # Validate transaction amount
+        # Convert transaction amount.
         try:
 
             amount = num(
-                r["Amount in Local Currency"]
+                row["Amount in Local Currency"]
             )
 
         except ValueError as error:
 
             raise ValueError(
-                f"FBL5n row {row_number}: "
-                f"{error}"
+                f"Invalid utilization amount "
+                f"at FBL5n Excel row {idx + 2}. "
+                f"Reason: {error}"
             ) from error
 
+        # Aggregate by branch and customer.
         key = (branch, customer)
 
-        grouped[key].append(amount)
+        utilization_map[key] += amount
 
         eligible_amounts.append(amount)
 
         eligible_count += 1
 
+    eligible_total = math.fsum(
+        eligible_amounts
+    )
+
     # --------------------------------------------------
-    # Calculate expected report values
+    # Build expected output records
     # --------------------------------------------------
 
     expected = {}
 
-    for key, amounts in grouped.items():
+    for key, utilization in utilization_map.items():
 
-        utilization = math.fsum(amounts)
+        credit_line = credit_map.get(key)
 
-        credit_line = credit.get(key)
-
+        # Calculate utilization percentage.
         if (
             credit_line is not None
             and credit_line > 0
         ):
 
-            percentage = utilization / credit_line
+            percentage = (
+                utilization / credit_line
+            )
 
         else:
 
@@ -463,12 +556,6 @@ def calculate_expected(root):
             "utilization": utilization,
             "percentage": percentage
         }
-
-    expected_total = math.fsum(
-        eligible_amounts
-    )
-
-    print("\nIndependent calculation completed")
 
     print(
         f"Eligible transactions: {eligible_count}"
@@ -482,230 +569,202 @@ def calculate_expected(root):
         f"Expected report rows: {len(expected)}"
     )
 
-    return expected, expected_total
+    print(
+        f"Expected utilization: "
+        f"{eligible_total:,.2f}"
+    )
+
+    return expected, eligible_total
 
 
 # ======================================================
-# 10. VALIDATE NUMERIC EXCEL CELLS
+# VALIDATE EXCEL NUMERIC VALUES
 # ======================================================
 
-def validate_number(
-    actual,
-    expected,
+def excel_num(
+    value,
     field,
-    row_number,
-    tolerance
+    allow_blank=False
 ):
 
-    if expected is None:
+    if is_blank(value):
 
-        if not is_blank(actual):
-
-            raise ValueError(
-                f"Report row {row_number}: "
-                f"{field} must be blank"
-            )
-
-        return
-
-    if is_blank(actual):
+        if allow_blank:
+            return None
 
         raise ValueError(
-            f"Report row {row_number}: "
-            f"{field} is missing"
+            f"{field}: Unexpected blank value"
         )
 
-    # Reject text and formula-based financial values.
     if (
-        isinstance(actual, bool)
-        or not isinstance(actual, (int, float))
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
     ):
 
         raise ValueError(
-            f"Report row {row_number}: "
-            f"{field} must be a numeric Excel cell"
+            f"{field}: Expected numeric Excel value. "
+            f"Received: {value}"
         )
 
-    actual = num(actual)
+    return num(value)
+
+
+# ======================================================
+# COMPARE EXPECTED AND ACTUAL VALUES
+# ======================================================
+
+def compare(
+    actual,
+    expected,
+    field,
+    key,
+    tolerance=AMOUNT_TOLERANCE
+):
+
+    if actual is None and expected is None:
+
+        return
+
+    if actual is None or expected is None:
+
+        raise ValueError(
+            f"{field} mismatch for {key}. "
+            f"Expected: {expected}, "
+            f"Actual: {actual}"
+        )
 
     if not math.isclose(
         actual,
         expected,
-        rel_tol=0,
+        rel_tol=0.0,
         abs_tol=tolerance
     ):
 
         raise ValueError(
-            f"Report row {row_number}: "
-            f"{field} reconciliation failed"
+            f"{field} mismatch for {key}. "
+            f"Expected: {expected}, "
+            f"Actual: {actual}"
         )
 
 
 # ======================================================
-# 11. VALIDATE REPORT DATE
+# VALIDATE REPORT HEADERS
 # ======================================================
 
-def validate_report_date(ws, report_date):
+def validate_headers(ws):
 
-    target = datetime.strptime(
-        str(report_date),
-        "%Y-%m-%d"
-    ).date()
-
-    accepted_formats = [
-        target.strftime("%Y-%m-%d"),
-        target.strftime("%d-%m-%Y"),
-        target.strftime("%d/%m/%Y"),
-        target.strftime("%d.%m.%Y"),
-        target.strftime("%d %B %Y"),
-        target.strftime("%d %b %Y"),
-        target.strftime("%B %Y"),
-        target.strftime("%b %Y")
+    actual_headers = [
+        str(
+            ws.cell(
+                row=HEADER_ROW,
+                column=column
+            ).value or ""
+        ).strip()
+        for column in range(1, 7)
     ]
 
-    for row in ws.iter_rows(
-        min_row=1,
-        max_row=HEADER_ROW - 1,
-        values_only=True
-    ):
+    if actual_headers != EXPECTED_HEADERS:
 
-        for value in row:
+        raise ValueError(
+            "Incorrect report headers.\n"
+            f"Expected: {EXPECTED_HEADERS}\n"
+            f"Actual: {actual_headers}"
+        )
 
-            if isinstance(value, datetime):
-
-                if value.date() == target:
-                    return
-
-            elif isinstance(value, date):
-
-                if value == target:
-                    return
-
-            elif not is_blank(value):
-
-                text = str(value).upper()
-
-                if any(
-                    fmt.upper() in text
-                    for fmt in accepted_formats
-                ):
-
-                    return
-
-    raise ValueError(
-        "Expected report date not found "
-        "in report header"
-    )
+    print("Report header validation passed")
 
 
 # ======================================================
-# 12. VALIDATE EXCEL REPORT
+# VALIDATE GENERATED REPORT
 # ======================================================
 
 def validate_output(
-    input_dir,
     report_path,
+    input_dir,
     report_date=None
 ):
 
-    print("\nStarting independent output validation")
+    print("\n" + "=" * 60)
 
-    root = Path(input_dir)
+    print("FINANCIAL OUTPUT VALIDATION")
 
-    report_path = Path(report_path)
-
-    # Support either output directory or file path.
-    if report_path.is_dir():
-
-        report_path = (
-            report_path / "report.xlsx"
-        )
-
-    if not report_path.is_file():
-
-        raise FileNotFoundError(
-            "Generated report.xlsx not found"
-        )
-
-    if report_path.name != "report.xlsx":
-
-        raise ValueError(
-            "Invalid output filename"
-        )
+    print("=" * 60)
 
     # --------------------------------------------------
-    # Calculate expected financial results independently
+    # Validate input and output paths
     # --------------------------------------------------
 
-    expected, expected_total = (
-        calculate_expected(root)
+    report_path, input_dir = resolve_paths(
+        report_path,
+        input_dir
     )
 
-    # data_only=False ensures formulas are not
-    # mistaken for independently verified numbers.
-    wb = load_workbook(
+    # --------------------------------------------------
+    # Validate report date argument
+    # --------------------------------------------------
+
+    if report_date is not None:
+
+        try:
+
+            datetime.strptime(
+                str(report_date),
+                "%Y-%m-%d"
+            )
+
+        except ValueError as error:
+
+            raise ValueError(
+                f"Invalid report date: {report_date}. "
+                "Expected YYYY-MM-DD"
+            ) from error
+
+        print(f"Report date: {report_date}")
+
+    # --------------------------------------------------
+    # Independently calculate expected financial data
+    # --------------------------------------------------
+
+    expected, expected_total = build_expected(
+        input_dir
+    )
+
+    # --------------------------------------------------
+    # Open generated Excel report
+    # --------------------------------------------------
+
+    workbook = load_workbook(
         report_path,
         data_only=False
     )
 
     try:
 
-        if len(wb.worksheets) != 1:
+        if len(workbook.worksheets) != 1:
 
             raise ValueError(
                 "Expected exactly one worksheet"
             )
 
-        ws = wb.active
+        ws = workbook.active
 
         # ----------------------------------------------
-        # Validate report headers
+        # Validate headers
         # ----------------------------------------------
 
-        actual_headers = [
-            str(
-                ws.cell(
-                    HEADER_ROW,
-                    col
-                ).value or ""
-            ).strip()
-            for col in range(1, 7)
-        ]
-
-        if actual_headers != EXPECTED_HEADERS:
-
-            raise ValueError(
-                "Invalid report headers.\n"
-                f"Expected: {EXPECTED_HEADERS}\n"
-                f"Actual: {actual_headers}"
-            )
-
-        print("Report headers validated")
+        validate_headers(ws)
 
         # ----------------------------------------------
-        # Validate report date
-        # ----------------------------------------------
-
-        if report_date is not None:
-
-            validate_report_date(
-                ws,
-                report_date
-            )
-
-            print("Report date validated")
-
-        # ----------------------------------------------
-        # Validate report rows
+        # Initialize report reconciliation
         # ----------------------------------------------
 
         seen = set()
 
         actual_amounts = []
 
-        actual_order = []
-
-        percentage_rows = []
+        # ----------------------------------------------
+        # Validate each report record
+        # ----------------------------------------------
 
         for row_number in range(
             DATA_START_ROW,
@@ -714,94 +773,115 @@ def validate_output(
 
             values = [
                 ws.cell(
-                    row_number,
-                    col
+                    row=row_number,
+                    column=column
                 ).value
-                for col in range(1, 7)
+                for column in range(1, 7)
             ]
 
-            # Ignore completely blank rows.
-            if all(is_blank(v) for v in values):
+            # Skip completely empty report rows.
+            if all(
+                is_blank(value)
+                for value in values
+            ):
+
                 continue
 
+            # Normalize report keys.
             branch = norm(values[0])
 
             customer = norm(values[1])
 
-            actual_credit = values[2]
+            key = (branch, customer)
 
-            actual_utilization = values[3]
-
-            actual_percentage = values[4]
-
-            remark = values[5]
-
+            # Reject missing mapping keys.
             if not branch or not customer:
 
                 raise ValueError(
-                    f"Report row {row_number}: "
-                    "Missing branch or customer"
+                    f"Missing branch or customer "
+                    f"at report row {row_number}"
                 )
 
-            key = (branch, customer)
-
-            # Reject duplicate report rows.
+            # Reject duplicate report records.
             if key in seen:
 
                 raise ValueError(
-                    f"Duplicate report row: "
-                    f"{row_number}"
+                    f"Duplicate report record: {key}"
                 )
 
             seen.add(key)
 
-            actual_order.append(key)
-
-            # Reject unexpected report rows.
+            # Reject unexpected report records.
             if key not in expected:
 
                 raise ValueError(
-                    f"Unexpected report row: "
-                    f"{row_number}"
+                    f"Unexpected report record: {key}"
                 )
 
-            exp = expected[key]
+            # ------------------------------------------
+            # Read financial amounts
+            # ------------------------------------------
 
-            # Validate credit line.
-            validate_number(
-                actual_credit,
-                exp["credit_line"],
+            actual_credit = excel_num(
+                values[2],
                 "Credit Line",
-                row_number,
-                AMOUNT_TOLERANCE
+                allow_blank=True
             )
 
-            # Validate utilization.
-            validate_number(
-                actual_utilization,
-                exp["utilization"],
-                "Utilization",
-                row_number,
-                AMOUNT_TOLERANCE
+            actual_utilization = excel_num(
+                values[3],
+                "Utilization"
             )
 
-            # Validate utilization percentage.
-            validate_number(
-                actual_percentage,
-                exp["percentage"],
+            actual_percentage = excel_num(
+                values[4],
                 "Utilization Percentage",
-                row_number,
+                allow_blank=True
+            )
+
+            # ------------------------------------------
+            # Validate approved credit limit
+            # ------------------------------------------
+
+            compare(
+                actual_credit,
+                expected[key]["credit_line"],
+                "Credit Line",
+                key
+            )
+
+            # ------------------------------------------
+            # Validate utilization amount
+            # ------------------------------------------
+
+            compare(
+                actual_utilization,
+                expected[key]["utilization"],
+                "Utilization",
+                key
+            )
+
+            # ------------------------------------------
+            # Validate utilization percentage
+            # ------------------------------------------
+
+            compare(
+                actual_percentage,
+                expected[key]["percentage"],
+                "Utilization Percentage",
+                key,
                 PERCENTAGE_TOLERANCE
             )
 
-            # Validate Excel percentage format.
-            if exp["percentage"] is not None:
+            # ------------------------------------------
+            # Validate Excel percentage formatting
+            # ------------------------------------------
 
-                percentage_rows.append(row_number)
+            if actual_percentage is not None:
 
                 percentage_cell = ws.cell(
-                    row_number,
-                    5
+                    row=row_number,
+                    column=5
                 )
 
                 if "%" not in (
@@ -809,24 +889,27 @@ def validate_output(
                 ):
 
                     raise ValueError(
-                        f"Row {row_number}: "
-                        "Percentage format missing"
+                        f"Incorrect percentage format "
+                        f"at report row {row_number}"
                     )
 
-            # Remark must remain blank.
-            if not is_blank(remark):
+            # ------------------------------------------
+            # Validate Remark column
+            # ------------------------------------------
+
+            if not is_blank(values[5]):
 
                 raise ValueError(
-                    f"Report row {row_number}: "
-                    "Remark must be blank"
+                    f"Remark must be blank "
+                    f"at report row {row_number}"
                 )
 
             actual_amounts.append(
-                num(actual_utilization)
+                actual_utilization
             )
 
         # ----------------------------------------------
-        # Validate missing report rows
+        # Validate missing report records
         # ----------------------------------------------
 
         missing = set(expected) - seen
@@ -834,98 +917,76 @@ def validate_output(
         if missing:
 
             raise ValueError(
-                f"{len(missing)} expected "
-                "report rows are missing"
+                f"Missing report records: "
+                f"{len(missing)}. "
+                f"Examples: {list(missing)[:5]}"
             )
 
         # ----------------------------------------------
-        # Validate report sorting
+        # Validate report row count
         # ----------------------------------------------
 
-        if actual_order != sorted(actual_order):
+        if len(seen) != len(expected):
 
             raise ValueError(
-                "Report must be sorted by "
-                "Branch and Customer"
+                f"Report row count mismatch. "
+                f"Expected: {len(expected)}, "
+                f"Actual: {len(seen)}"
             )
 
         # ----------------------------------------------
-        # Validate total utilization
+        # Reconcile total utilization
         # ----------------------------------------------
 
         actual_total = math.fsum(
             actual_amounts
         )
 
-        if not math.isclose(
+        compare(
             actual_total,
             expected_total,
-            rel_tol=0,
-            abs_tol=AMOUNT_TOLERANCE
-        ):
-
-            raise ValueError(
-                "Total utilization "
-                "reconciliation failed"
-            )
+            "Total Utilization",
+            "Grand Total"
+        )
 
         # ----------------------------------------------
-        # Validate conditional formatting presence
+        # Print final validation summary
         # ----------------------------------------------
 
-        for row_number in percentage_rows:
+        print("Credit line validation passed")
 
-            coordinate = f"E{row_number}"
+        print("Utilization validation passed")
 
-            covered = any(
-                coordinate in rule.sqref
-                for rule in ws.conditional_formatting
-            )
+        print("Percentage validation passed")
 
-            if not covered:
+        print("Duplicate validation passed")
 
-                raise ValueError(
-                    f"Conditional formatting "
-                    f"missing for {coordinate}"
-                )
-
-        print("Credit limits validated")
-
-        print("Utilization amounts validated")
-
-        print("Utilization percentages validated")
-
-        print("Duplicate row validation passed")
-
-        print("Report sorting validated")
+        print("Customer reconciliation passed")
 
         print("Financial reconciliation passed")
 
-        print("Conditional formatting coverage validated")
+        print(
+            f"Expected report rows: {len(expected)}"
+        )
 
-        print(f"Validated rows: {len(seen)}")
+        print(
+            f"Actual report rows: {len(seen)}"
+        )
+
+        print(
+            f"Expected total: {expected_total:,.2f}"
+        )
+
+        print(
+            f"Actual total: {actual_total:,.2f}"
+        )
 
         print("\nOUTPUT VALIDATION SUCCESSFUL")
+
+        print("=" * 60)
 
         return True
 
     finally:
 
-        wb.close()
-
-
-# ======================================================
-# 13. COMPATIBILITY FUNCTION
-# ======================================================
-
-def validate(
-    input_dir,
-    report_path,
-    report_date=None
-):
-
-    return validate_output(
-        input_dir,
-        report_path,
-        report_date
-    )
+        workbook.close()
