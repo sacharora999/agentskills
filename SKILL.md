@@ -1,19 +1,21 @@
+
 ---
 name: credit-utilization
 description: >
-  Generate a customer-wise Credit Line Utilization
-  Report using SAP FBL5n, VendorMaster, BUMaster
-  and CreditLine input files. Use this skill for
-  credit exposure, credit utilization and approved
-  credit limit reporting.
+  Generate monthly customer-wise Credit Line Utilization
+  Report from SAP FBL5n, VendorMaster, BUMaster and
+  CreditLine Excel files. Use this skill for credit
+  utilization, customer credit exposure, credit limit
+  monitoring and monthly credit reporting.
 ---
 
-# Credit Utilization Report
+# Credit Line Utilization Report
 
 ## Objective
 
-Generate a formatted Excel report showing approved
-credit limits and actual credit utilization.
+Generate an accurate and formatted monthly Credit Line
+Utilization Report by dynamically generating and
+executing a temporary Python script.
 
 ## Required Inputs
 
@@ -23,23 +25,95 @@ credit limits and actual credit utilization.
 - CreditLine.xls
 - Report date in YYYY-MM-DD format
 
-## Workflow
+## Required References
 
-1. Verify required input files are available.
-2. Read references/business_rules.md.
-3. Execute scripts/generate.py.
-4. Validate the generated report.
-5. Return the output file path.
+Read and follow all three reference files before
+generating Python code:
 
-## Execution Rules
+- references/input-schema.md
+- references/business-rules.md
+- references/output-schema.md
 
-- Use the approved Python script only.
-- Do not generate alternative calculation code.
-- Do not modify source files.
-- Do not fabricate missing customer mappings.
-- Stop execution if validation fails.
-- Do not publish an invalid report.
+Do not assume missing business rules or column mappings.
+
+## Code Generation Instructions
+
+Generate a complete, standalone Python script at runtime.
+
+The script must:
+
+1. Use pandas for data processing.
+2. Use openpyxl for Excel generation and formatting.
+3. Accept three positional command-line arguments:
+   - input_dir
+   - output_dir
+   - report_date
+4. Support the required Excel input formats.
+5. Validate mandatory input files and columns.
+6. Normalize column headers and mapping keys.
+7. Implement all referenced business rules.
+8. Handle missing values and duplicate mappings.
+9. Perform deterministic financial calculations.
+10. Generate the report according to the output schema.
+11. Apply the specified conditional colour formatting.
+12. Save the final workbook as report.xlsx.
+
+Return only valid executable Python code.
+Do not include Markdown code fences or explanations.
+Do not generate incomplete code or placeholders.
+
+## Execution Workflow
+
+1. Load and understand all reference files.
+2. Generate the complete Python script.
+3. Submit the generated code for validation.
+4. Execute the validated script in the approved runtime.
+5. Validate the generated Excel report.
+6. Request cleanup of temporary execution resources.
+7. Return the validated report.
+
+The execution engine is responsible for script creation,
+execution, timeout management and automatic cleanup.
+
+## Error Handling
+
+- Fail if any mandatory input file is missing.
+- Fail if any required column is missing.
+- Fail if mandatory customer or branch mappings are missing.
+- Fail if conflicting master data mappings are detected.
+- Do not silently discard financial transactions.
+- Handle zero credit limits according to the business rules.
+- Return meaningful error messages.
+
+## Security Restrictions
+
+- Never modify source Excel files.
+- Never access external websites or network services.
+- Never access credentials or environment variables.
+- Never install packages.
+- Never execute operating system commands.
+- Never launch additional subprocesses.
+- Never read files outside input_dir.
+- Never write files outside output_dir.
+- Never delete source files.
+- Never generate additional output files.
 
 ## Expected Output
 
-Credit_Utilization_YYYY_MM.xlsx
+Generate exactly one Excel workbook:
+
+output_dir/report.xlsx
+
+The workbook must comply with all requirements defined
+in references/output-schema.md.
+
+## Script Lifecycle
+
+The generated Python script is temporary.
+
+Do not retain the generated script as a permanent
+report-specific implementation.
+
+The execution engine must automatically remove the
+temporary script after execution, including normally
+handled execution failures.
