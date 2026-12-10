@@ -819,3 +819,52 @@ from the report owner:
 - Missing credit mappings produce blank limits
   and blank percentages.
 - Credit limits are unique by branch and customer.
+
+
+## Mandatory DataFrame Column Ownership Rules
+
+Each input DataFrame owns a specific set of columns.
+
+### FBL5n DataFrame
+
+- account
+- business_area
+- special_gl
+- utilization
+
+Numeric conversion applies only to utilization.
+
+### VendorMaster DataFrame
+
+- account
+- customer
+
+### BUMaster DataFrame
+
+- business_area
+- branch
+
+### CreditLine DataFrame
+
+- branch
+- customer
+- credit_line
+
+Numeric conversion applies only to credit_line.
+
+### Mandatory Processing Rules
+
+- Never access credit_line from FBL5n.
+- Never access utilization from CreditLine.
+- Never perform numeric conversion across unrelated
+  DataFrames using a common column list.
+- Validate column existence before accessing it.
+- Perform numeric conversion independently for
+  each source DataFrame.
+- credit_line becomes available in the consolidated
+  DataFrame only after merging CreditLine.
+- Calculate utilization percentage only after
+  completing the required merges.
+- Preserve blank credit limits.
+- Reject invalid nonblank financial amounts.
+- Never silently convert invalid amounts to zero.
