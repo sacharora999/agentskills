@@ -117,3 +117,17 @@ report-specific implementation.
 The execution engine must automatically remove the
 temporary script after execution, including normally
 handled execution failures.
+
+## Python Code Quality Rules
+
+- Generate syntactically valid Python code.
+- Use dictionary-style access for pandas columns
+  containing spaces or special characters.
+- Prefer iterrows() for accessing original column names.
+- Never use invalid attribute expressions such as
+  row.Credit Line or row.Customer Name.
+- Use row["Credit Line"] and row["Customer Name"].
+- Ensure all variables are defined before use.
+- Ensure all required libraries are imported.
+- Review the entire script before returning it.
+- Return complete executable Python code.
