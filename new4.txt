@@ -1,0 +1,1745 @@
+function main(
+    workbook: ExcelScript.Workbook,
+    reportDate: string = "2026-10-31"
+) {
+
+    // =====================================================
+    // 1. COMMON TYPES AND HELPER FUNCTIONS
+    // =====================================================
+
+    type Cell = string | number | boolean;
+
+    type RecordRow = {
+        [key: string]: Cell
+    };
+
+    type FinancialRecord = {
+        sales: number;
+        cogs: number;
+        forex: number;
+    };
+
+    const s = (v: Cell | undefined): string =>
+        String(v ?? "").trim();
+
+    const key = (v: Cell | undefined): string =>
+        s(v).toUpperCase().replace(/\s+/g, "");
+
+    const n = (v: Cell | undefined): number => {
+
+        const value = Number(
+            s(v).replace(/,/g, "")
+        );
+
+        if (!Number.isFinite(value)) {
+            throw new Error(`Invalid number: ${v}`);
+        }
+
+        return value;
+    };
+
+    // Convert zero-based column index into Excel column name.
+    function col(index: number): string {
+
+        let result = "";
+
+        index++;
+
+        while (index > 0) {
+
+            index--;
+
+            result =
+                String.fromCharCode(65 + index % 26)
+                + result;
+
+            index = Math.floor(index / 26);
+        }
+
+        return result;
+    }
+
+    // Composite key for identifying report records.
+    function detailKey(
+        section: Cell,
+        business: Cell
+    ): string {
+
+        return JSON.stringify([
+            key(section),
+            key(business)
+        ]);
+    }
+
+
+    // =====================================================
+    // 2. READ INPUT WORKSHEETS
+    // =====================================================
+
+    function rows(
+        name: string,
+        columns: string[]
+    ): RecordRow[] {
+
+        const sheet = workbook.getWorksheet(name);
+
+        if (!sheet) {
+            throw new Error(`Missing worksheet: ${name}`);
+        }
+
+        const used = sheet.getUsedRange(true);
+
+        if (!used) {
+            throw new Error(`Empty worksheet: ${name}`);
+        }
+
+        const values = used.getValues();
+
+        const headers = values[0].map(v => key(v));
+
+        const indexes = columns.map(h => {
+
+            const index = headers.indexOf(key(h));
+
+            if (index < 0) {
+
+                throw new Error(
+                    `Missing column ${h} in ${name}`
+                );
+            }
+
+            return index;
+        });
+
+        return values.slice(1)
+
+            .filter(r =>
+                indexes.some(i => s(r[i]) !== "")
+            )
+
+            .map(r => {
+
+                const obj: RecordRow = {};
+
+                columns.forEach((h, i) => {
+
+                    obj[h] = r[indexes[i]];
+                });
+
+                return obj;
+            });
+    }
+
+
+    // =====================================================
+    // 3. REPORT DATE AND DYNAMIC COLUMN POSITIONS
+    // =====================================================
+
+    const date = new Date(
+        reportDate + "T00:00:00Z"
+    );
+
+    if (
+        !/^\d{4}-\d{2}-\d{2}$/.test(reportDate) ||
+        !Number.isFinite(date.getTime()) ||
+        date.toISOString().slice(0, 10) !== reportDate
+    ) {
+
+        throw new Error(
+            "Report date must be YYYY-MM-DD"
+        );
+    }
+
+    const year = date.getUTCFullYear();
+
+    const month = date.getUTCMonth() + 1;
+
+    const isApril = month === 4;
+
+    const fy = month >= 4 ? year : year - 1;
+
+    const monthNames = [
+        "Jan", "Feb", "Mar",
+        "Apr", "May", "Jun",
+        "Jul", "Aug", "Sep",
+        "Oct", "Nov", "Dec"
+    ];
+
+    // Current month label, e.g. Oct-26.
+    const currentLabel =
+        monthNames[month - 1] +
+        "-" +
+        String(year).slice(-2);
+
+    // Previous month label, e.g. Sep-26.
+    const previousDate = new Date(
+        Date.UTC(year, month - 2, 1)
+    );
+
+    const previousLabel =
+        monthNames[previousDate.getUTCMonth()] +
+        "-" +
+        String(
+            previousDate.getUTCFullYear()
+        ).slice(-2);
+
+    // April = 0, May = 1, ..., March = 11.
+    const offset = (month + 8) % 12;
+
+    // April starts from column I.
+    const monthStart = 8 + offset * 5;
+
+    // YTD starts immediately after current month.
+    const ytdStart = monthStart + 5;
+
+    // Achievement starts immediately after YTD.
+    const progressStart = ytdStart + 5;
+
+    // Last column of the report.
+    const lastColumn = progressStart + 5;
+
+    // Report details start from Excel row 5.
+    const firstRow = 4;
+
+    const monthlyHeaders: Cell[] = [
+        "QTY (MT)",
+        "TURNOVER",
+        "COGS",
+        "GROSS PROFIT",
+        "GP %"
+    ];
+
+
+    // =====================================================
+    // 4. LOAD MASTER AND TRANSACTION DATA
+    // =====================================================
+
+    const section_master = rows(
+        "Section_Master",
+        [
+            "SECTION",
+            "Business Name",
+            "SBU",
+            "SBU Name",
+            "QTY (MT) (Budget)",
+            "TURNOVER (Budget)",
+            "GROSS PROFIT (Budget)",
+            "City"
+        ]
+    );
+
+    const account_master = rows(
+        "Account_Master",
+        [
+            "Account",
+            "Financial Category"
+        ]
+    );
+
+    // BusA is required for section-wise mapping.
+    const transactionColumns = [
+        "BusA",
+        "Account",
+        "Amount in local cur.",
+        "LCurr"
+    ];
+
+    const sap_dump = rows(
+        "SAP Dump Data",
+        transactionColumns
+    );
+
+    const forex_dump = rows(
+        "FOREX Dump",
+        transactionColumns
+    );
+
+    if (section_master.length === 0) {
+
+        throw new Error(
+            "Section Master contains no records"
+        );
+    }
+
+
+    // =====================================================
+    // 5. CREATE ACCOUNT AND CITY MAPS
+    // =====================================================
+
+    // Account -> Financial Category.
+    const account_map =
+        new Map<string, string>();
+
+    account_master.forEach(r => {
+
+        account_map.set(
+            key(r["Account"]),
+            key(r["Financial Category"])
+        );
+    });
+
+    // City -> Section Master records.
+    const city_map =
+        new Map<string, RecordRow[]>();
+
+    // Individual section -> Report record.
+    const section_owner =
+        new Map<string, string>();
+
+    const masterKeys = new Set<string>();
+
+    section_master.forEach(r => {
+
+        const city =
+            s(r["City"]).toUpperCase();
+
+        const section =
+            s(r["SECTION"]);
+
+        const business =
+            s(r["Business Name"]);
+
+        if (!city || !section || !business) {
+
+            throw new Error(
+                "City, SECTION and Business Name are required"
+            );
+        }
+
+        const owner = JSON.stringify([
+            city,
+            detailKey(section, business)
+        ]);
+
+        if (masterKeys.has(owner)) {
+
+            throw new Error(
+                `Duplicate Section Master record: ${owner}`
+            );
+        }
+
+        masterKeys.add(owner);
+
+        const existing =
+            city_map.get(city) ?? [];
+
+        existing.push(r);
+
+        city_map.set(city, existing);
+
+        // Support multiple section codes separated by ";".
+        section.split(";")
+
+            .map(v => key(v))
+
+            .filter(v =>
+                v !== "" &&
+                v !== "NEWBUCODE"
+            )
+
+            .forEach(code => {
+
+                const previousOwner =
+                    section_owner.get(code);
+
+                if (
+                    previousOwner !== undefined &&
+                    previousOwner !== owner
+                ) {
+
+                    throw new Error(
+                        `Section ${code} is mapped to multiple records`
+                    );
+                }
+
+                section_owner.set(code, owner);
+            });
+    });
+
+
+    // =====================================================
+    // 6. AGGREGATE SAP AND FOREX TRANSACTIONS
+    // =====================================================
+
+    // Section -> Sales, COGS and FOREX.
+    const financial_map =
+        new Map<string, FinancialRecord>();
+
+    function aggregate(
+        data: RecordRow[],
+        isForex: boolean
+    ) {
+
+        data.forEach(r => {
+
+            // Process INR transactions only.
+            if (key(r["LCurr"]) !== "INR") {
+                return;
+            }
+
+            const section =
+                key(r["BusA"]);
+
+            const account =
+                key(r["Account"]);
+
+            const category =
+                account_map.get(account);
+
+            // Ignore accounts not available in Account Master.
+            if (!category) {
+                return;
+            }
+
+            // SAP contributes Sales and COGS.
+            if (
+                !isForex &&
+                category !== "SALES" &&
+                category !== "COGS"
+            ) {
+                return;
+            }
+
+            // FOREX Dump contributes FOREX only.
+            if (
+                isForex &&
+                category !== "FOREX"
+            ) {
+                return;
+            }
+
+            if (!section_owner.has(section)) {
+
+                throw new Error(
+                    `Unmapped transaction section: ${section}`
+                );
+            }
+
+            // Convert amount into INR thousands.
+            const amount =
+                n(r["Amount in local cur."]) / 1000;
+
+            const existing =
+                financial_map.get(section) ?? {
+                    sales: 0,
+                    cogs: 0,
+                    forex: 0
+                };
+
+            if (category === "SALES") {
+
+                existing.sales += -amount;
+
+            } else if (category === "COGS") {
+
+                existing.cogs += amount;
+
+            } else if (category === "FOREX") {
+
+                existing.forex += -amount;
+            }
+
+            financial_map.set(
+                section,
+                existing
+            );
+        });
+    }
+
+    aggregate(sap_dump, false);
+
+    aggregate(forex_dump, true);
+
+
+    // =====================================================
+    // 7. WORKSHEET NAME AND HEADER HELPERS
+    // =====================================================
+
+    // Example: DELHI REPORT-OCT-26.
+    function reportName(
+        city: string,
+        label: string
+    ): string {
+
+        const suffix =
+            " REPORT-" + label.toUpperCase();
+
+        return city
+            .replace(/[:\\\/?*\[\]]/g, "_")
+            .slice(0, 31 - suffix.length)
+            + suffix;
+    }
+
+    // Create merged report headings.
+    function heading(
+        sheet: ExcelScript.Worksheet,
+        row: number,
+        column: number,
+        width: number,
+        value: string,
+        color: string
+    ) {
+
+        const range = sheet.getRangeByIndexes(
+            row,
+            column,
+            1,
+            width
+        );
+
+        range.unmerge();
+
+        range.merge();
+
+        range.setValue(value);
+
+        range.getFormat()
+            .getFill().setColor(color);
+
+        range.getFormat()
+            .getFont().setBold(true);
+
+        range.getFormat()
+            .setHorizontalAlignment(
+                ExcelScript.HorizontalAlignment.center
+            );
+    }
+
+    // Locate previous month's report.
+    function previousReportForCity(
+        city: string
+    ): ExcelScript.Worksheet | undefined {
+
+        // Preferred month-specific worksheet name.
+        const previous = workbook.getWorksheet(
+            reportName(city, previousLabel)
+        );
+
+        if (previous) {
+            return previous;
+        }
+
+        // Support existing unversioned worksheets,
+        // e.g. DELHI REPORT, during initial migration.
+        return workbook.getWorksheet(
+            city + " REPORT"
+        );
+    }
+
+    // Validate worksheet names and previous month headers
+    // before creating output worksheets.
+    const outputNames = new Set<string>();
+
+    city_map.forEach((records, city) => {
+
+        const name = reportName(
+            city,
+            currentLabel
+        );
+
+        if (outputNames.has(name)) {
+
+            throw new Error(
+                `Duplicate output worksheet name: ${name}`
+            );
+        }
+
+        outputNames.add(name);
+
+        if (workbook.getWorksheet(name)) {
+
+            throw new Error(
+                `Output worksheet already exists: ${name}`
+            );
+        }
+
+        if (!isApril) {
+
+            const previous =
+                previousReportForCity(city);
+
+            if (previous) {
+
+                // Previous month's heading must be
+                // immediately before its YTD section.
+                const actualLabel = previous
+                    .getRangeByIndexes(
+                        2,
+                        monthStart - 5,
+                        1,
+                        1
+                    )
+                    .getText()
+                    .trim();
+
+                if (
+                    key(actualLabel) !==
+                    key(previousLabel)
+                ) {
+
+                    throw new Error(
+                        `Expected ${previousLabel} in ` +
+                        previous.getName() +
+                        ` but found ${actualLabel}`
+                    );
+                }
+            }
+        }
+    });
+
+    // May to March must have previous month report inputs.
+    if (!isApril) {
+
+        let hasPreviousReport = false;
+
+        city_map.forEach((records, city) => {
+
+            if (previousReportForCity(city)) {
+
+                hasPreviousReport = true;
+            }
+        });
+
+        if (!hasPreviousReport) {
+
+            throw new Error(
+                `Previous month reports (${previousLabel}) are missing`
+            );
+        }
+    }
+
+
+    // =====================================================
+    // 8. CREATE FRESH REPORT FOR APRIL OR NEW CITY
+    // =====================================================
+
+    function createFreshReport(
+        report: ExcelScript.Worksheet
+    ) {
+
+        report.getRange("B1")
+            .setValue("Gross Profit Report");
+
+        report.getRange("B2")
+            .setValue("INR'1000");
+
+        const fixedHeaders: Cell[] = [
+            "SECTION",
+            "Business Name",
+            "SBU",
+            "SBU Name",
+            "QTY (MT) (Budget)",
+            "TURNOVER (Budget)",
+            "GROSS PROFIT (Budget)"
+        ];
+
+        report.getRange("B4:H4")
+            .setValues([fixedHeaders]);
+
+        // Create month blocks from April through
+        // the current reporting month.
+        for (let m = 0; m <= offset; m++) {
+
+            const calendarMonth =
+                (m + 3) % 12;
+
+            const calendarYear =
+                m < 9 ? fy : fy + 1;
+
+            const label =
+                monthNames[calendarMonth] +
+                "-" +
+                String(calendarYear).slice(-2);
+
+            const start = 8 + m * 5;
+
+            heading(
+                report,
+                2,
+                start,
+                5,
+                label,
+                "#73B7B7"
+            );
+
+            report.getRangeByIndexes(
+                3,
+                start,
+                1,
+                5
+            ).setValues([monthlyHeaders]);
+
+            // Hide COGS column.
+            report.getRangeByIndexes(
+                0,
+                start + 2,
+                1,
+                1
+            ).setColumnHidden(true);
+        }
+
+        // YTD headers.
+        report.getRangeByIndexes(
+            3,
+            ytdStart,
+            1,
+            5
+        ).setValues([[
+            "QTY (MT)",
+            "TURNOVER",
+            "COGS",
+            "GROSS PROFIT",
+            "GP RATIO - YTD FY" +
+            String(fy).slice(-2)
+        ]]);
+
+        // Hide YTD COGS.
+        report.getRangeByIndexes(
+            0,
+            ytdStart + 2,
+            1,
+            1
+        ).setColumnHidden(true);
+
+        // Format report headers.
+        const headerRange =
+            report.getRangeByIndexes(
+                3,
+                1,
+                1,
+                lastColumn
+            );
+
+        headerRange.getFormat()
+            .getFill().setColor("#D9E1E2");
+
+        headerRange.getFormat()
+            .getFont().setBold(true);
+
+        headerRange.getFormat()
+            .setWrapText(true);
+
+        headerRange.getFormat()
+            .setRowHeight(40);
+
+        report.getRange("B1:B2")
+            .getFormat()
+            .getFont().setBold(true);
+
+        report.getRange("A:A")
+            .getFormat().setColumnWidth(15);
+
+        report.getRange("B:B")
+            .getFormat().setColumnWidth(100);
+
+        report.getRange("C:C")
+            .getFormat().setColumnWidth(250);
+
+        report.getRange("D:D")
+            .getFormat().setColumnWidth(70);
+
+        report.getRange("E:E")
+            .getFormat().setColumnWidth(200);
+
+        report.getRangeByIndexes(
+            0,
+            5,
+            1,
+            lastColumn - 4
+        ).getFormat().setColumnWidth(90);
+
+        report.getFreezePanes()
+            .freezeAt("I5");
+    }
+
+
+    // =====================================================
+    // 9. IDENTIFY DETAIL AND TOTAL ROWS
+    // =====================================================
+
+    function totalType(r: Cell[]): string {
+
+        const label = key(
+            `${s(r[0])} ${s(r[1])} ` +
+            `${s(r[2])} ${s(r[3])}`
+        );
+
+        if (label.includes("PRINCIPALBIZTOTAL")) {
+            return "PRINCIPAL";
+        }
+
+        if (label.includes("INDENTBIZTOTAL")) {
+            return "INDENT";
+        }
+
+        if (label.includes("TOTAL(P&I)")) {
+            return "GRAND";
+        }
+
+        if (
+            !s(r[0]) &&
+            key(r[1]).endsWith("TOTAL")
+        ) {
+            return "CITY";
+        }
+
+        return "";
+    }
+
+    // Read detail rows and total row positions.
+    function readLayout(
+        report: ExcelScript.Worksheet
+    ): {
+        details: Map<string, number>;
+        totals: Map<string, number>;
+    } {
+
+        const details =
+            new Map<string, number>();
+
+        const totals =
+            new Map<string, number>();
+
+        const used =
+            report.getUsedRange(true);
+
+        if (!used) {
+            return { details, totals };
+        }
+
+        const rowCount =
+            used.getRowIndex() +
+            used.getRowCount() -
+            firstRow;
+
+        if (rowCount <= 0) {
+            return { details, totals };
+        }
+
+        const values = report.getRangeByIndexes(
+            firstRow,
+            1,
+            rowCount,
+            4
+        ).getValues();
+
+        values.forEach((r, i) => {
+
+            const rowIndex = firstRow + i;
+
+            const type = totalType(r);
+
+            if (type) {
+
+                totals.set(type, rowIndex);
+
+            } else if (s(r[0]) && s(r[1])) {
+
+                const k = detailKey(r[0], r[1]);
+
+                if (details.has(k)) {
+
+                    throw new Error(
+                        `Duplicate report record: ${k}`
+                    );
+                }
+
+                details.set(k, rowIndex);
+            }
+        });
+
+        return { details, totals };
+    }
+
+
+    // =====================================================
+    // 10. GENERATE NEW WORKSHEET FOR EVERY CITY
+    // =====================================================
+
+    city_map.forEach((cityRecords, city) => {
+
+        const sheetName =
+            reportName(city, currentLabel);
+
+        // April must not carry forward previous FY data.
+        const previousReport = isApril
+
+            ? undefined
+
+            : previousReportForCity(city);
+
+        let report: ExcelScript.Worksheet;
+
+
+        // -------------------------------------------------
+        // A. COPY PREVIOUS MONTH OR CREATE FRESH REPORT
+        // -------------------------------------------------
+
+        if (previousReport) {
+
+            // Copy complete worksheet.
+            // Previous month's worksheet remains unchanged.
+            report = previousReport.copy(
+                ExcelScript.WorksheetPositionType.after,
+                previousReport
+            );
+
+            report.setName(sheetName);
+
+            // Insert five new columns before existing YTD.
+            // September YTD AM:AQ moves to AR:AV in October.
+            report.getRange(
+                `${col(monthStart)}:` +
+                `${col(monthStart + 4)}`
+            ).insert(
+                ExcelScript.InsertShiftDirection.right
+            );
+
+            // Copy previous month's column formatting.
+            const used = report.getUsedRange(true);
+
+            const formatRows = used
+
+                ? used.getRowIndex() + used.getRowCount()
+
+                : 5;
+
+            report.getRangeByIndexes(
+                3,
+                monthStart,
+                formatRows - 3,
+                5
+            ).copyFrom(
+
+                report.getRangeByIndexes(
+                    3,
+                    monthStart - 5,
+                    formatRows - 3,
+                    5
+                ),
+
+                ExcelScript.RangeCopyType.formats
+            );
+
+            // Copy column widths and visibility.
+            for (let c = 0; c < 5; c++) {
+
+                const source =
+                    report.getRangeByIndexes(
+                        0,
+                        monthStart - 5 + c,
+                        1,
+                        1
+                    );
+
+                const target =
+                    report.getRangeByIndexes(
+                        0,
+                        monthStart + c,
+                        1,
+                        1
+                    );
+
+                target.getFormat().setColumnWidth(
+                    source.getFormat().getColumnWidth()
+                );
+
+                target.setColumnHidden(
+                    source.getColumnHidden()
+                );
+            }
+
+        } else {
+
+            // April or newly introduced city.
+            report = workbook.addWorksheet(
+                sheetName
+            );
+
+            createFreshReport(report);
+        }
+
+
+        // -------------------------------------------------
+        // B. UPDATE MONTH, YTD AND PROGRESS HEADERS
+        // -------------------------------------------------
+
+        heading(
+            report,
+            2,
+            monthStart,
+            5,
+            currentLabel,
+            "#73B7B7"
+        );
+
+        report.getRangeByIndexes(
+            3,
+            monthStart,
+            1,
+            5
+        ).setValues([monthlyHeaders]);
+
+        const ytdLabel =
+            monthNames[month - 1] +
+            "'" +
+            String(year).slice(-2);
+
+        heading(
+            report,
+            2,
+            ytdStart,
+            5,
+            "YTD " + ytdLabel,
+            "#B7DEDE"
+        );
+
+        heading(
+            report,
+            1,
+            progressStart,
+            6,
+            "Achievement/Progress YTD " +
+            ytdLabel +
+            " (FY" +
+            String(fy).slice(-2) +
+            ")",
+            "#73B7B7"
+        );
+
+        report.getRangeByIndexes(
+            2,
+            progressStart,
+            1,
+            6
+        ).setValues([[
+            "Achieved",
+            "Remainder",
+            "Achieved",
+            "Remainder",
+            "Achieved",
+            "Remainder"
+        ]]);
+
+        heading(
+            report,
+            3,
+            progressStart,
+            2,
+            "% Qty (Progress)",
+            "#73B7B7"
+        );
+
+        heading(
+            report,
+            3,
+            progressStart + 2,
+            2,
+            "% Turnover (Progress)",
+            "#73B7B7"
+        );
+
+        heading(
+            report,
+            3,
+            progressStart + 4,
+            2,
+            "% GP Exc FX (Progress)",
+            "#73B7B7"
+        );
+
+        // Hide monthly and YTD COGS.
+        report.getRangeByIndexes(
+            0,
+            monthStart + 2,
+            1,
+            1
+        ).setColumnHidden(true);
+
+        report.getRangeByIndexes(
+            0,
+            ytdStart + 2,
+            1,
+            1
+        ).setColumnHidden(true);
+
+
+        // -------------------------------------------------
+        // C. CREATE DETAIL AND TOTAL ROWS
+        // -------------------------------------------------
+
+        let layout = readLayout(report);
+
+        if (!previousReport) {
+
+            // Fresh report: populate master data.
+            const output: Cell[][] = [];
+
+            cityRecords.forEach(r => {
+
+                output.push([
+                    s(r["SECTION"]),
+                    s(r["Business Name"]),
+                    s(r["SBU"]),
+                    s(r["SBU Name"]),
+                    n(r["QTY (MT) (Budget)"]),
+                    n(r["TURNOVER (Budget)"]),
+                    n(r["GROSS PROFIT (Budget)"])
+                ]);
+            });
+
+            // Add four subtotal rows.
+            output.push([
+                "", city + " Total", "", "",
+                "", "", ""
+            ]);
+
+            output.push([
+                "", "P", "PRINCIPAL BIZ TOTAL", "",
+                "", "", ""
+            ]);
+
+            output.push([
+                "", "I", "INDENT BIZ TOTAL", "",
+                "", "", ""
+            ]);
+
+            output.push([
+                "", "P+I", "TOTAL (P & I)", "",
+                "", "", ""
+            ]);
+
+            report.getRangeByIndexes(
+                firstRow,
+                1,
+                output.length,
+                7
+            ).setValues(output);
+
+            layout = readLayout(report);
+
+        } else {
+
+            // Existing report must contain all total rows.
+            if (
+                !layout.totals.has("CITY") ||
+                !layout.totals.has("PRINCIPAL") ||
+                !layout.totals.has("INDENT") ||
+                !layout.totals.has("GRAND")
+            ) {
+
+                throw new Error(
+                    `Missing total rows in ${sheetName}`
+                );
+            }
+
+            // Identify newly introduced business records.
+            const newRecords = cityRecords.filter(r =>
+
+                !layout.details.has(
+                    detailKey(
+                        r["SECTION"],
+                        r["Business Name"]
+                    )
+                )
+            );
+
+            if (newRecords.length > 0) {
+
+                const cityTotalRow =
+                    layout.totals.get("CITY")!;
+
+                // Insert new rows immediately before City Total.
+                report.getRange(
+                    `${cityTotalRow + 1}:` +
+                    `${cityTotalRow + newRecords.length}`
+                ).insert(
+                    ExcelScript.InsertShiftDirection.down
+                );
+
+                // Copy formatting from preceding detail row.
+                if (cityTotalRow > firstRow) {
+
+                    const source =
+                        report.getRangeByIndexes(
+                            cityTotalRow - 1,
+                            1,
+                            1,
+                            lastColumn
+                        );
+
+                    for (
+                        let i = 0;
+                        i < newRecords.length;
+                        i++
+                    ) {
+
+                        report.getRangeByIndexes(
+                            cityTotalRow + i,
+                            1,
+                            1,
+                            lastColumn
+                        ).copyFrom(
+                            source,
+                            ExcelScript.RangeCopyType.formats
+                        );
+                    }
+                }
+
+                const newOutput: Cell[][] =
+                    newRecords.map(r => [
+                        s(r["SECTION"]),
+                        s(r["Business Name"]),
+                        s(r["SBU"]),
+                        s(r["SBU Name"]),
+                        n(r["QTY (MT) (Budget)"]),
+                        n(r["TURNOVER (Budget)"]),
+                        n(r["GROSS PROFIT (Budget)"])
+                    ]);
+
+                report.getRangeByIndexes(
+                    cityTotalRow,
+                    1,
+                    newOutput.length,
+                    7
+                ).setValues(newOutput);
+
+                // Refresh row positions after insertion.
+                layout = readLayout(report);
+            }
+        }
+
+
+        // -------------------------------------------------
+        // D. UPDATE CURRENT MONTH FINANCIAL DATA
+        // -------------------------------------------------
+
+        const currentKeys = new Set<string>();
+
+        cityRecords.forEach(r => {
+
+            const k = detailKey(
+                r["SECTION"],
+                r["Business Name"]
+            );
+
+            currentKeys.add(k);
+
+            const rowIndex =
+                layout.details.get(k);
+
+            if (rowIndex === undefined) {
+
+                throw new Error(
+                    `Report row not found: ${k}`
+                );
+            }
+
+            const excelRow = rowIndex + 1;
+
+            // Update latest master and budget values.
+            report.getRangeByIndexes(
+                rowIndex,
+                1,
+                1,
+                7
+            ).setValues([[
+                s(r["SECTION"]),
+                s(r["Business Name"]),
+                s(r["SBU"]),
+                s(r["SBU Name"]),
+                n(r["QTY (MT) (Budget)"]),
+                n(r["TURNOVER (Budget)"]),
+                n(r["GROSS PROFIT (Budget)"])
+            ]]);
+
+            // Support multiple section codes.
+            const sectionCodes = Array.from(
+
+                new Set(
+
+                    s(r["SECTION"])
+                        .split(";")
+                        .map(v => key(v))
+                        .filter(v =>
+                            v !== "" &&
+                            v !== "NEWBUCODE"
+                        )
+                )
+            );
+
+            let sales = 0;
+
+            let cogs = 0;
+
+            let forex = 0;
+
+            sectionCodes.forEach(code => {
+
+                const financial =
+                    financial_map.get(code);
+
+                if (financial) {
+
+                    sales += financial.sales;
+
+                    cogs += financial.cogs;
+
+                    forex += financial.forex;
+                }
+            });
+
+            // Actual quantity is blank until
+            // its calculation source is provided.
+            report.getRangeByIndexes(
+                rowIndex,
+                monthStart,
+                1,
+                4
+            ).setValues([[
+                "",
+                sales,
+                cogs,
+                sales - cogs + forex
+            ]]);
+
+            // Monthly GP percentage.
+            report.getRangeByIndexes(
+                rowIndex,
+                monthStart + 4,
+                1,
+                1
+            ).setFormula(
+
+                `=IFERROR(` +
+                `${col(monthStart + 3)}${excelRow}/` +
+                `${col(monthStart + 1)}${excelRow},"")`
+            );
+        });
+
+        // Preserve removed businesses' historical data.
+        // Clear their current month and budget values.
+        layout.details.forEach((rowIndex, k) => {
+
+            if (!currentKeys.has(k)) {
+
+                report.getRangeByIndexes(
+                    rowIndex,
+                    monthStart,
+                    1,
+                    5
+                ).clear(
+                    ExcelScript.ClearApplyTo.contents
+                );
+
+                report.getRangeByIndexes(
+                    rowIndex,
+                    5,
+                    1,
+                    3
+                ).clear(
+                    ExcelScript.ClearApplyTo.contents
+                );
+            }
+        });
+
+
+        // -------------------------------------------------
+        // E. GENERATE YTD AND ACHIEVEMENT FORMULAS
+        // -------------------------------------------------
+
+        function writeYTD(rowIndex: number) {
+
+            const r = rowIndex + 1;
+
+            // Sum Quantity, Turnover, COGS and GP
+            // from April through current month.
+            const formulas: string[] = [];
+
+            for (let c = 0; c < 4; c++) {
+
+                const cells: string[] = [];
+
+                for (let m = 0; m <= offset; m++) {
+
+                    cells.push(
+                        col(8 + m * 5 + c) + r
+                    );
+                }
+
+                const refs = cells.join(",");
+
+                // Keep blank if no numeric values exist.
+                formulas.push(
+
+                    `=IF(COUNT(${refs})=0,"",` +
+                    `SUM(${refs}))`
+                );
+            }
+
+            // YTD GP percentage.
+            formulas.push(
+
+                `=IFERROR(` +
+                `${col(ytdStart + 3)}${r}/` +
+                `${col(ytdStart + 1)}${r},"")`
+            );
+
+            report.getRangeByIndexes(
+                rowIndex,
+                ytdStart,
+                1,
+                5
+            ).setFormulas([formulas]);
+
+            const qty =
+                `${col(ytdStart)}${r}`;
+
+            const turnover =
+                `${col(ytdStart + 1)}${r}`;
+
+            const cogs =
+                `${col(ytdStart + 2)}${r}`;
+
+            const qtyAchieved =
+                `${col(progressStart)}${r}`;
+
+            const turnoverAchieved =
+                `${col(progressStart + 2)}${r}`;
+
+            const gpAchieved =
+                `${col(progressStart + 4)}${r}`;
+
+            // Achievement against annual budget.
+            // GP excluding FOREX = Turnover - COGS.
+            const progressFormulas: string[] = [
+
+                `=IFERROR(IF(${qty}="","",${qty}/F${r}),"")`,
+
+                `=IF(${qtyAchieved}="","",1-${qtyAchieved})`,
+
+                `=IFERROR(IF(${turnover}="","",${turnover}/G${r}),"")`,
+
+                `=IF(${turnoverAchieved}="","",1-${turnoverAchieved})`,
+
+                `=IFERROR(IF(COUNT(${turnover},${cogs})<2,"",` +
+                `(${turnover}-${cogs})/H${r}),"")`,
+
+                `=IF(${gpAchieved}="","",1-${gpAchieved})`
+            ];
+
+            report.getRangeByIndexes(
+                rowIndex,
+                progressStart,
+                1,
+                6
+            ).setFormulas([progressFormulas]);
+        }
+
+        // Generate YTD and progress for every business.
+        layout.details.forEach(rowIndex => {
+
+            writeYTD(rowIndex);
+        });
+
+
+        // -------------------------------------------------
+        // F. CALCULATE CITY AND BUSINESS TOTALS
+        // -------------------------------------------------
+
+        const cityTotal =
+            layout.totals.get("CITY")!;
+
+        const principalTotal =
+            layout.totals.get("PRINCIPAL")!;
+
+        const indentTotal =
+            layout.totals.get("INDENT")!;
+
+        const grandTotal =
+            layout.totals.get("GRAND")!;
+
+        // Clear only new month Indent Business values.
+        // Historical Indent values remain unchanged.
+        report.getRangeByIndexes(
+            indentTotal,
+            monthStart,
+            1,
+            5
+        ).clear(
+            ExcelScript.ClearApplyTo.contents
+        );
+
+        // Sum a list of Excel cell references.
+        function sumFormula(
+            references: string[]
+        ): string {
+
+            if (references.length === 0) {
+                return '=""';
+            }
+
+            const refs = references.join(",");
+
+            return (
+                `=IF(COUNT(${refs})=0,"",` +
+                `SUM(${refs}))`
+            );
+        }
+
+        // Calculate City, Principal and Grand totals
+        // for an individual column.
+        function writeTotalColumn(c: number) {
+
+            const column = col(c);
+
+            const detailRefs: string[] = [];
+
+            layout.details.forEach(rowIndex => {
+
+                detailRefs.push(
+                    column + (rowIndex + 1)
+                );
+            });
+
+            // City Total.
+            report.getRangeByIndexes(
+                cityTotal,
+                c,
+                1,
+                1
+            ).setFormula(
+                sumFormula(detailRefs)
+            );
+
+            // Principal Business = City Total.
+            const cityRef =
+                column + (cityTotal + 1);
+
+            report.getRangeByIndexes(
+                principalTotal,
+                c,
+                1,
+                1
+            ).setFormula(
+                `=IF(${cityRef}="","",${cityRef})`
+            );
+
+            // Grand Total = Principal + Indent.
+            report.getRangeByIndexes(
+                grandTotal,
+                c,
+                1,
+                1
+            ).setFormula(
+
+                sumFormula([
+                    column + (principalTotal + 1),
+                    column + (indentTotal + 1)
+                ])
+            );
+        }
+
+        // Recalculate budget totals.
+        for (let c = 5; c <= 7; c++) {
+
+            writeTotalColumn(c);
+        }
+
+        // Calculate current month totals.
+        for (let c = 0; c < 4; c++) {
+
+            writeTotalColumn(monthStart + c);
+        }
+
+        // Monthly GP percentage for total rows.
+        [
+            cityTotal,
+            principalTotal,
+            indentTotal,
+            grandTotal
+
+        ].forEach(rowIndex => {
+
+            const r = rowIndex + 1;
+
+            report.getRangeByIndexes(
+                rowIndex,
+                monthStart + 4,
+                1,
+                1
+            ).setFormula(
+
+                `=IFERROR(` +
+                `${col(monthStart + 3)}${r}/` +
+                `${col(monthStart + 1)}${r},"")`
+            );
+        });
+
+        // Recalculate YTD and achievement for total rows.
+        [
+            cityTotal,
+            principalTotal,
+            indentTotal,
+            grandTotal
+
+        ].forEach(rowIndex => {
+
+            writeYTD(rowIndex);
+        });
+
+
+        // -------------------------------------------------
+        // G. FORMAT NEW MONTH AND YTD VALUES
+        // -------------------------------------------------
+
+        const rowCount =
+            grandTotal - firstRow + 1;
+
+        const qtyFormat =
+            '#,##0.00;[Red](#,##0.00);"-"';
+
+        const amountFormat =
+            '#,##0;[Red](#,##0);"-"';
+
+        const percentFormat =
+            "0.00%;[Red](0.00%)";
+
+        // Format monthly blocks for a fresh report.
+        // Existing report: format only new month.
+        const firstMonthToFormat =
+            previousReport ? offset : 0;
+
+        for (
+            let m = firstMonthToFormat;
+            m <= offset;
+            m++
+        ) {
+
+            const start = 8 + m * 5;
+
+            report.getRangeByIndexes(
+                firstRow,
+                start,
+                rowCount,
+                1
+            ).setNumberFormat(qtyFormat);
+
+            report.getRangeByIndexes(
+                firstRow,
+                start + 1,
+                rowCount,
+                3
+            ).setNumberFormat(amountFormat);
+
+            report.getRangeByIndexes(
+                firstRow,
+                start + 4,
+                rowCount,
+                1
+            ).setNumberFormat(percentFormat);
+        }
+
+        // YTD quantity.
+        report.getRangeByIndexes(
+            firstRow,
+            ytdStart,
+            rowCount,
+            1
+        ).setNumberFormat(qtyFormat);
+
+        // YTD financial amounts.
+        report.getRangeByIndexes(
+            firstRow,
+            ytdStart + 1,
+            rowCount,
+            3
+        ).setNumberFormat(amountFormat);
+
+        // YTD GP percentage.
+        report.getRangeByIndexes(
+            firstRow,
+            ytdStart + 4,
+            rowCount,
+            1
+        ).setNumberFormat(percentFormat);
+
+        // Achievement and remainder percentages.
+        report.getRangeByIndexes(
+            firstRow,
+            progressStart,
+            rowCount,
+            6
+        ).setNumberFormat("0%");
+
+        // Additional formatting for fresh reports only.
+        if (!previousReport) {
+
+            report.getRangeByIndexes(
+                firstRow,
+                5,
+                rowCount,
+                1
+            ).setNumberFormat(qtyFormat);
+
+            report.getRangeByIndexes(
+                firstRow,
+                6,
+                rowCount,
+                2
+            ).setNumberFormat(amountFormat);
+
+            // Format subtotal rows.
+            [
+                cityTotal,
+                principalTotal,
+                indentTotal,
+                grandTotal
+
+            ].forEach(rowIndex => {
+
+                const range =
+                    report.getRangeByIndexes(
+                        rowIndex,
+                        1,
+                        1,
+                        lastColumn
+                    );
+
+                range.getFormat()
+                    .getFont().setBold(true);
+
+                range.getFormat()
+                    .getFill().setColor("#B7DEDE");
+            });
+
+            // Apply filter to the detail report.
+            // Exclude merged achievement headers.
+            report.getAutoFilter().apply(
+
+                report.getRangeByIndexes(
+                    3,
+                    1,
+                    cityTotal - 3,
+                    progressStart - 1
+                )
+            );
+        }
+
+        report.setTabColor("#73B7B7");
+
+        console.log(
+            `Generated: ${sheetName}`
+        );
+    });
+
+    // Recalculate all formulas.
+    workbook.getApplication().calculate(
+        ExcelScript.CalculationType.full
+    );
+
+    console.log(
+        `Completed ${currentLabel}: ` +
+        `${city_map.size} city reports generated`
+    );
+}
