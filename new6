@@ -4,7 +4,7 @@ function main(
 ) {
 
     // =====================================================
-    // 1. TYPES AND COMMON HELPER FUNCTIONS
+    // 1. TYPES
     // =====================================================
 
     type Cell = string | number | boolean;
@@ -24,6 +24,7 @@ function main(
         master: Cell[];
         history: Cell[];
         branch: string;
+        order: number;
     };
 
     type ReportRow = {
@@ -31,17 +32,30 @@ function main(
         rowType: string;
     };
 
-    const s = (v: Cell | undefined): string =>
-        String(v ?? "").trim();
 
-    const key = (v: Cell | undefined): string =>
-        s(v).toUpperCase().replace(/\s+/g, "");
+    // =====================================================
+    // 2. COMMON HELPER FUNCTIONS
+    // =====================================================
 
-    const n = (v: Cell | undefined): number => {
+    function s(v: Cell | undefined): string {
+        return String(v ?? "").trim();
+    }
+
+    function key(v: Cell | undefined): string {
+        return s(v)
+            .toUpperCase()
+            .replace(/\s+/g, "");
+    }
+
+    function n(v: Cell | undefined): number {
 
         const text = s(v).replace(/,/g, "");
 
-        if (text === "" || text === "-") {
+        if (
+            text === "" ||
+            text === "-" ||
+            text === "–"
+        ) {
             return 0;
         }
 
@@ -53,14 +67,13 @@ function main(
         const value = Number(normalized);
 
         if (!Number.isFinite(value)) {
-
             throw new Error(
                 `Invalid numeric value: ${v}`
             );
         }
 
         return value;
-    };
+    }
 
     function emptyActual(): Actual {
 
@@ -72,8 +85,9 @@ function main(
         };
     }
 
-    // Split multiple Section codes separated by "/".
-    function splitSections(section: Cell): string[] {
+    function splitSections(
+        section: Cell
+    ): string[] {
 
         return Array.from(
             new Set(
@@ -85,16 +99,15 @@ function main(
         ).sort();
     }
 
-    // Generate primary key.
     function primaryKey(
         section: Cell,
         customer: Cell
     ): string {
 
+        // New BU Code: Customer Name is primary key.
         if (key(section) === "NEWBUCODE") {
 
             if (!s(customer)) {
-
                 throw new Error(
                     "Customer missing for New BU Code"
                 );
@@ -103,19 +116,16 @@ function main(
             return "CUSTOMER|" + key(customer);
         }
 
+        // Other records: Section is primary key.
         const codes = splitSections(section);
 
         if (codes.length === 0) {
-
-            throw new Error(
-                "Section is missing"
-            );
+            throw new Error("Section is missing");
         }
 
         return "SECTION|" + codes.join("/");
     }
 
-    // Normalize branch name.
     function branchName(value: Cell): string {
 
         const name = s(value)
@@ -123,10 +133,32 @@ function main(
             .replace(/\s+BRANCH$/, "")
             .trim();
 
+        // Normalize common branch abbreviations.
+        if (
+            name === "NDL" ||
+            name === "DELHI" ||
+            name === "NEW DELHI"
+        ) {
+            return "NEW DELHI";
+        }
+
+        if (
+            name === "CHN" ||
+            name === "CHENNAI"
+        ) {
+            return "CHENNAI";
+        }
+
+        if (
+            name === "MUM" ||
+            name === "MUMBAI"
+        ) {
+            return "MUMBAI";
+        }
+
         return name || "UNASSIGNED";
     }
 
-    // Safe percentage calculation.
     function ratio(
         numerator: number,
         denominator: number
@@ -137,9 +169,19 @@ function main(
             : 0;
     }
 
+    function findHeader(
+        headers: Cell[],
+        name: string
+    ): number {
+
+        return headers.findIndex(
+            v => key(v) === key(name)
+        );
+    }
+
 
     // =====================================================
-    // 2. READ INPUT WORKSHEETS
+    // 3. READ INPUT WORKSHEETS
     // =====================================================
 
     function rows(
@@ -150,7 +192,6 @@ function main(
         const sheet = workbook.getWorksheet(name);
 
         if (!sheet) {
-
             throw new Error(
                 `Missing worksheet: ${name}`
             );
@@ -159,7 +200,6 @@ function main(
         const used = sheet.getUsedRange(true);
 
         if (!used) {
-
             throw new Error(
                 `Empty worksheet: ${name}`
             );
@@ -167,15 +207,15 @@ function main(
 
         const values = used.getValues();
 
-        const headers =
-            values[0].map(v => key(v));
+        const headers = values[0].map(
+            v => key(v)
+        );
 
         const indexes = columns.map(h => {
 
-            let index =
-                headers.indexOf(key(h));
+            let index = headers.indexOf(key(h));
 
-            // Support both spellings of Sales Organization.
+            // Support both spellings.
             if (
                 index < 0 &&
                 key(h) === "SALESORGINIZATION"
@@ -187,7 +227,6 @@ function main(
             }
 
             if (index < 0) {
-
                 throw new Error(
                     `Missing column '${h}' in ${name}`
                 );
@@ -207,7 +246,6 @@ function main(
                 const obj: RecordRow = {};
 
                 columns.forEach((h, i) => {
-
                     obj[h] = r[indexes[i]];
                 });
 
@@ -217,7 +255,7 @@ function main(
 
 
     // =====================================================
-    // 3. REPORT DATE AND FINANCIAL YEAR
+    // 4. REPORT DATE AND FINANCIAL YEAR
     // =====================================================
 
     const date = new Date(
@@ -241,13 +279,22 @@ function main(
 
     const isApril = month === 4;
 
-    const fy = month >= 4 ? year : year - 1;
+    const fy = month >= 4
+        ? year
+        : year - 1;
 
     const monthNames = [
         "Jan", "Feb", "Mar",
         "Apr", "May", "Jun",
         "Jul", "Aug", "Sep",
         "Oct", "Nov", "Dec"
+    ];
+
+    const fullMonthNames = [
+        "JANUARY", "FEBRUARY", "MARCH",
+        "APRIL", "MAY", "JUNE",
+        "JULY", "AUGUST", "SEPTEMBER",
+        "OCTOBER", "NOVEMBER", "DECEMBER"
     ];
 
     // April = 0, May = 1, ..., March = 11.
@@ -290,11 +337,11 @@ function main(
         "'" +
         previousYear;
 
-    // Also support previously generated sample format.
     const alternatePreviousSheetName =
         "GP REPORT-" +
         previousLabel.toUpperCase();
 
+    // Prevent accidental overwrite.
     if (workbook.getWorksheet(currentSheetName)) {
 
         throw new Error(
@@ -304,7 +351,7 @@ function main(
 
 
     // =====================================================
-    // 4. READ ALL INPUT DATA
+    // 5. READ ALL INPUT DATA
     // =====================================================
 
     const masterColumns = [
@@ -364,7 +411,6 @@ function main(
     );
 
     if (bu_master.length === 0) {
-
         throw new Error(
             "BU Code Master contains no records"
         );
@@ -372,7 +418,7 @@ function main(
 
 
     // =====================================================
-    // 5. AGGREGATE CURRENT MONTH TRANSACTIONS
+    // 6. AGGREGATE CURRENT MONTH TRANSACTIONS
     // =====================================================
 
     const actual_map =
@@ -382,8 +428,7 @@ function main(
 
 
     // -----------------------------------------------------
-    // 5A. QUANTITY
-    // Group by Sales Orginization.
+    // 6A. QUANTITY
     // -----------------------------------------------------
 
     for (const r of qty_data) {
@@ -406,7 +451,7 @@ function main(
 
 
     // -----------------------------------------------------
-    // 5B. SALES GL
+    // 6B. SALES GL
     // Reverse SAP sales credit sign.
     // -----------------------------------------------------
 
@@ -435,8 +480,8 @@ function main(
 
 
     // -----------------------------------------------------
-    // 5C. COGS GL
-    // Retain original expense sign.
+    // 6C. COGS GL
+    // Retain original sign.
     // -----------------------------------------------------
 
     for (const r of cogs_data) {
@@ -464,9 +509,8 @@ function main(
 
 
     // -----------------------------------------------------
-    // 5D. FOREX
-    // Group by Business Area.
-    // Retain original sign.
+    // 6D. FOREX
+    // Aggregate by Business Area.
     // -----------------------------------------------------
 
     for (const r of forex_data) {
@@ -497,7 +541,7 @@ function main(
 
 
     // =====================================================
-    // 6. OUTPUT REPORT COLUMN POSITIONS
+    // 7. OUTPUT REPORT COLUMN POSITIONS
     // =====================================================
 
     // A-J: Master Data.
@@ -523,10 +567,10 @@ function main(
         progressStart + 4;
 
     // Zero-based Excel row indexes.
-    const titleRow = 5;      // Excel row 6
-    const groupRow = 6;      // Excel row 7
-    const headerRow = 7;     // Excel row 8
-    const firstRow = 8;      // Excel row 9
+    const titleRow = 5;
+    const groupRow = 6;
+    const headerRow = 7;
+    const firstRow = 8;
 
     const monthlyHeaders: Cell[] = [
         "QTY (MT)",
@@ -545,7 +589,7 @@ function main(
 
 
     // =====================================================
-    // 7. READ PREVIOUS MONTH REPORT
+    // 8. READ PREVIOUS MONTH REPORT
     // =====================================================
 
     const previous_map =
@@ -553,18 +597,9 @@ function main(
 
     const previousBranchOrder: string[] = [];
 
-    // Identify a column using its header name.
-    function findHeader(
-        headers: Cell[],
-        name: string
-    ): number {
+    const previousBranchTotals =
+        new Map<string, string>();
 
-        return headers.findIndex(
-            v => key(v) === key(name)
-        );
-    }
-
-    // Identify historical month headings.
     function matchesMonth(
         value: string,
         monthIndex: number,
@@ -578,21 +613,14 @@ function main(
         const shortMonth =
             monthNames[monthIndex].toUpperCase();
 
+        const fullMonth =
+            fullMonthNames[monthIndex];
+
         const shortYear =
             String(calendarYear).slice(-2);
 
         const fullYear =
             String(calendarYear);
-
-        const fullMonths = [
-            "JANUARY", "FEBRUARY", "MARCH",
-            "APRIL", "MAY", "JUNE",
-            "JULY", "AUGUST", "SEPTEMBER",
-            "OCTOBER", "NOVEMBER", "DECEMBER"
-        ];
-
-        const fullMonth =
-            fullMonths[monthIndex];
 
         return (
             label === shortMonth ||
@@ -616,8 +644,7 @@ function main(
         if (!previousReport) {
 
             throw new Error(
-                `Missing previous report: ` +
-                previousSheetName
+                `Missing previous report: ${previousSheetName}`
             );
         }
 
@@ -655,8 +682,7 @@ function main(
 
 
         // -------------------------------------------------
-        // 7A. DETECT HEADER ROW
-        // Supports both row 3 and row 8.
+        // 8A. DETECT PREVIOUS REPORT HEADER ROW
         // -------------------------------------------------
 
         let previousHeaderRow = -1;
@@ -667,17 +693,15 @@ function main(
             r++
         ) {
 
-            const sectionIndex =
-                findHeader(
-                    previousValues[r],
-                    "Section"
-                );
+            const sectionIndex = findHeader(
+                previousValues[r],
+                "Section"
+            );
 
-            const customerIndex =
-                findHeader(
-                    previousValues[r],
-                    "CUSTOMER'S NAME"
-                );
+            const customerIndex = findHeader(
+                previousValues[r],
+                "CUSTOMER'S NAME"
+            );
 
             if (
                 sectionIndex >= 0 &&
@@ -685,7 +709,6 @@ function main(
             ) {
 
                 previousHeaderRow = r;
-
                 break;
             }
         }
@@ -703,27 +726,24 @@ function main(
         const previousHeaders =
             previousValues[previousHeaderRow];
 
-        const sectionIndex =
-            findHeader(
-                previousHeaders,
-                "Section"
-            );
+        const sectionIndex = findHeader(
+            previousHeaders,
+            "Section"
+        );
 
-        const customerIndex =
-            findHeader(
-                previousHeaders,
-                "CUSTOMER'S NAME"
-            );
+        const customerIndex = findHeader(
+            previousHeaders,
+            "CUSTOMER'S NAME"
+        );
 
-        const siNameIndex =
-            findHeader(
-                previousHeaders,
-                "SI Name"
-            );
+        const siNameIndex = findHeader(
+            previousHeaders,
+            "SI Name"
+        );
 
 
         // -------------------------------------------------
-        // 7B. IDENTIFY HISTORICAL MONTH BLOCKS
+        // 8B. IDENTIFY HISTORICAL MONTH BLOCKS
         // -------------------------------------------------
 
         const historicalIndexes: number[] = [];
@@ -752,7 +772,6 @@ function main(
                 ) {
 
                     startIndex = c;
-
                     break;
                 }
             }
@@ -767,7 +786,7 @@ function main(
                 );
             }
 
-            // Validate the five monthly columns.
+            // Validate five monthly columns.
             for (let c = 0; c < monthWidth; c++) {
 
                 const actualHeader =
@@ -797,44 +816,46 @@ function main(
 
 
         // -------------------------------------------------
-        // 7C. IDENTIFY MASTER AND BUDGET COLUMNS
+        // 8C. IDENTIFY MASTER AND ORIGINAL BUDGET
+        // Supports previous reports without SI Name.
         // -------------------------------------------------
 
         const masterIndexes: number[] = [];
 
+        const aprilStart = historicalIndexes[0];
+
+        const fixedHeaders =
+            previousHeaders.slice(0, aprilStart);
+
         for (const h of masterColumns) {
 
             masterIndexes.push(
-                findHeader(previousHeaders, h)
+                findHeader(fixedHeaders, h)
             );
         }
 
-        // Budget columns must appear before April.
-        const aprilStart = historicalIndexes[0];
-
         for (let c = 10; c < 13; c++) {
 
-            const index = masterIndexes[c];
-
-            if (
-                index < 0 ||
-                index >= aprilStart
-            ) {
+            if (masterIndexes[c] < 0) {
 
                 throw new Error(
-                    `Previous Original Budget column ` +
-                    `missing: ${masterColumns[c]}`
+                    "Previous Original Budget column missing: " +
+                    masterColumns[c]
                 );
             }
         }
 
 
         // -------------------------------------------------
-        // 7D. READ PREVIOUS DETAIL RECORDS
-        // Ignore headings, totals and checkpoints.
+        // 8D. READ PREVIOUS CUSTOMER RECORDS
+        //
+        // IMPORTANT:
+        // Preserve branch and customer sequence.
         // -------------------------------------------------
 
         let activeBranch = "";
+
+        let recordOrder = 0;
 
         for (
             let r = previousHeaderRow + 1;
@@ -844,14 +865,29 @@ function main(
 
             const row = previousValues[r];
 
-            const section = s(row[sectionIndex]);
+            const section =
+                s(row[sectionIndex]);
 
-            const customer = s(row[customerIndex]);
+            const customer =
+                s(row[customerIndex]);
 
             const customerUpper =
                 customer.toUpperCase();
 
-            // Branch heading rows.
+            // Stop at overall total.
+            // Ignore checkpoint records below it.
+            if (
+                key(customer) === "PRINCIPALBIZTOTAL" ||
+                key(section) === "PRINCIPALBIZTOTAL" ||
+                key(section) === "GRANDTOTAL" ||
+                key(customer) === "GRANDTOTAL"
+            ) {
+
+                break;
+            }
+
+
+            // Identify branch heading.
             if (
                 !section &&
                 customerUpper.endsWith("BRANCH")
@@ -874,28 +910,30 @@ function main(
                 continue;
             }
 
-            // Stop reading after overall total.
-            // Checkpoint records below it are ignored.
-            if (
-                key(customer) === "PRINCIPALBIZTOTAL" ||
-                key(section) === "PRINCIPALBIZTOTAL" ||
-                key(section) === "GRANDTOTAL"
-            ) {
 
-                break;
-            }
-
-            // Ignore branch subtotal rows.
+            // Preserve previous branch subtotal label.
             if (
+                !section &&
                 customerUpper.startsWith(
                     "PRINCIPAL BIZ TOTAL"
                 )
             ) {
 
+                if (activeBranch) {
+
+                    previousBranchTotals.set(
+                        activeBranch,
+                        customer
+                    );
+                }
+
+                activeBranch = "";
+
                 continue;
             }
 
-            // Ignore blank and decorative rows.
+
+            // Ignore blank rows and headings.
             if (!section) {
                 continue;
             }
@@ -927,24 +965,35 @@ function main(
 
             for (const index of historicalIndexes) {
 
-                history.push(
-                    row[index] ?? 0
+                const value = row[index];
+
+                // Validate numeric historical values.
+                n(value);
+
+                history.push(value ?? 0);
+            }
+
+
+            // Previous branch is the source of truth.
+            let branch = activeBranch;
+
+            // Fallback for older report formats.
+            if (!branch && siNameIndex >= 0) {
+
+                branch = branchName(
+                    row[siNameIndex]
                 );
             }
 
-            let branch = activeBranch;
-
-            // Fallback to SI Name when no branch
-            // heading is present in previous report.
-            if (!branch && siNameIndex >= 0) {
-
-                branch =
-                    branchName(row[siNameIndex]);
+            if (!branch) {
+                branch = "UNASSIGNED";
             }
 
-            if (!branch) {
+            if (
+                previousBranchOrder.indexOf(branch) < 0
+            ) {
 
-                branch = "UNASSIGNED";
+                previousBranchOrder.push(branch);
             }
 
             previous_map.set(
@@ -952,8 +1001,18 @@ function main(
                 {
                     master: master,
                     history: history,
-                    branch: branch
+                    branch: branch,
+                    order: recordOrder
                 }
+            );
+
+            recordOrder++;
+        }
+
+        if (previous_map.size === 0) {
+
+            throw new Error(
+                "No detail records found in previous report"
             );
         }
 
@@ -968,16 +1027,20 @@ function main(
         console.log(
             `Previous detail records: ${previous_map.size}`
         );
+
+        console.log(
+            `Previous branch order: ${previousBranchOrder.join(", ")}`
+        );
     }
 
 
     // =====================================================
-    // 8. CALCULATE YTD AND FINAL FOUR COLUMNS
+    // 9. CALCULATE YTD AND FINAL FOUR COLUMNS
     // =====================================================
 
     function calculateYTD(row: Cell[]) {
 
-        // Sum April through current reporting month.
+        // Sum April through current month.
         for (let c = 0; c < monthWidth; c++) {
 
             let total = 0;
@@ -996,17 +1059,16 @@ function main(
             row[ytdStart + c] = total;
         }
 
-        // Original Budget.
         const budgetSales = n(row[11]);
 
         const budgetGP = n(row[12]);
 
-        // YTD actuals.
         const ytdSales = n(row[ytdStart + 1]);
 
         const ytdCOGS = n(row[ytdStart + 2]);
 
         const ytdGP = n(row[ytdStart + 4]);
+
 
         // 1. Gross Profit without Forex.
         const gpWithoutForex =
@@ -1015,12 +1077,14 @@ function main(
         row[progressStart] =
             gpWithoutForex;
 
+
         // 2. GP Ratio without Forex.
         row[progressStart + 1] =
             ratio(
                 gpWithoutForex,
                 ytdSales
             );
+
 
         // 3. Achievement % in Turnover.
         row[progressStart + 2] =
@@ -1029,8 +1093,8 @@ function main(
                 budgetSales
             );
 
+
         // 4. Achievement % in GP.
-        // Includes Forex Adjustment.
         row[progressStart + 3] =
             ratio(
                 ytdGP,
@@ -1040,17 +1104,79 @@ function main(
 
 
     // =====================================================
-    // 9. CREATE BRANCH-WISE DETAIL RECORDS
+    // 10. PREPARE CURRENT MASTER RECORDS
+    // =====================================================
+
+    const current_master =
+        new Map<string, RecordRow>();
+
+    const sectionOwners =
+        new Map<string, string>();
+
+    for (const r of bu_master) {
+
+        const section = s(r["Section"]);
+
+        const customer =
+            s(r["CUSTOMER'S NAME"]);
+
+        // Ignore completely blank or heading rows.
+        if (!section) {
+            continue;
+        }
+
+        const k = primaryKey(
+            section,
+            customer
+        );
+
+        if (current_master.has(k)) {
+
+            throw new Error(
+                `Duplicate BU Master key: ${k}`
+            );
+        }
+
+        current_master.set(k, r);
+
+
+        // Prevent duplicate allocation of Section codes.
+        if (key(section) !== "NEWBUCODE") {
+
+            for (const code of splitSections(section)) {
+
+                const owner =
+                    sectionOwners.get(code);
+
+                if (owner && owner !== k) {
+
+                    throw new Error(
+                        `Section ${code} belongs to multiple master records`
+                    );
+                }
+
+                sectionOwners.set(code, k);
+            }
+        }
+    }
+
+    if (current_master.size === 0) {
+
+        throw new Error(
+            "No valid BU Master records found"
+        );
+    }
+
+
+    // =====================================================
+    // 11. PREPARE BRANCH-WISE RECORDS
     // =====================================================
 
     const branch_map =
         new Map<string, Cell[][]>();
 
-    const currentKeys =
+    const processedKeys =
         new Set<string>();
-
-    const sectionOwners =
-        new Map<string, string>();
 
     function addToBranch(
         branch: string,
@@ -1069,69 +1195,50 @@ function main(
     }
 
 
-    for (const r of bu_master) {
+    // -----------------------------------------------------
+    // 11A. CREATE DETAIL ROW
+    // -----------------------------------------------------
 
-        const section =
-            s(r["Section"]);
-
-        const customer =
-            s(r["CUSTOMER'S NAME"]);
-
-        const k = primaryKey(
-            section,
-            customer
-        );
-
-        if (currentKeys.has(k)) {
-
-            throw new Error(
-                `Duplicate BU Master key: ${k}`
-            );
-        }
-
-        currentKeys.add(k);
-
-        const previous =
-            previous_map.get(k);
-
-        // Branch identification.
-        // Assumption: SI Name represents branch.
-        // Use previous branch if SI Name is blank.
-        const branch = s(r["SI Name"])
-            ? branchName(r["SI Name"])
-            : previous?.branch ?? "UNASSIGNED";
+    function createDetailRow(
+        current: RecordRow | undefined,
+        previous: PreviousRecord | undefined
+    ): Cell[] {
 
         const row: Cell[] =
             new Array<Cell>(reportWidth).fill("");
 
 
-        // -------------------------------------------------
-        // 9A. MASTER DATA: A-J
-        // -------------------------------------------------
+        // MASTER DATA AND ORIGINAL BUDGET.
+        if (current) {
 
-        for (let c = 0; c < masterWidth; c++) {
+            for (let c = 0; c < masterWidth; c++) {
 
-            row[c] =
-                r[masterColumns[c]];
+                row[c] =
+                    current[masterColumns[c]];
+            }
+
+            row[10] =
+                n(current["QTY (MT)"]);
+
+            row[11] =
+                n(current["TURNOVER"]);
+
+            row[12] =
+                n(current["GROSS PROFIT"]);
+        }
+
+        else if (previous) {
+
+            // Retain removed customer records.
+            for (let c = 0; c < fixedWidth; c++) {
+
+                row[c] =
+                    previous.master[c] ?? "";
+            }
         }
 
 
-        // -------------------------------------------------
-        // 9B. ORIGINAL BUDGET: K-M
-        // No amount conversion required.
-        // -------------------------------------------------
-
-        row[10] = n(r["QTY (MT)"]);
-
-        row[11] = n(r["TURNOVER"]);
-
-        row[12] = n(r["GROSS PROFIT"]);
-
-
-        // -------------------------------------------------
-        // 9C. COPY HISTORICAL MONTHS
-        // -------------------------------------------------
-
+        // COPY HISTORICAL MONTHS.
         for (
             let c = fixedWidth;
             c < monthStart;
@@ -1144,34 +1251,19 @@ function main(
         }
 
 
-        // -------------------------------------------------
-        // 9D. CURRENT MONTH ACTUALS
-        // -------------------------------------------------
-
+        // CURRENT MONTH ACTUALS.
         const actual = emptyActual();
 
-        if (key(section) !== "NEWBUCODE") {
+        if (
+            current &&
+            key(current["Section"]) !== "NEWBUCODE"
+        ) {
 
-            const sectionCodes =
-                splitSections(section);
+            const codes = splitSections(
+                current["Section"]
+            );
 
-            for (const code of sectionCodes) {
-
-                const owner =
-                    sectionOwners.get(code);
-
-                if (owner && owner !== k) {
-
-                    throw new Error(
-                        `Section ${code} belongs ` +
-                        `to multiple master records`
-                    );
-                }
-
-                sectionOwners.set(
-                    code,
-                    k
-                );
+            for (const code of codes) {
 
                 const financial =
                     actual_map.get(code);
@@ -1191,10 +1283,7 @@ function main(
         }
 
 
-        // -------------------------------------------------
-        // 9E. POPULATE CURRENT MONTH COLUMNS
-        // -------------------------------------------------
-
+        // Populate current month.
         row[monthStart] =
             actual.qty;
 
@@ -1207,79 +1296,99 @@ function main(
         row[monthStart + 3] =
             actual.forex;
 
-        // Gross Profit = Turnover - COGS + Forex.
         row[monthStart + 4] =
             actual.sales -
             actual.cogs +
             actual.forex;
 
 
-        // -------------------------------------------------
-        // 9F. CALCULATE YTD AND ACHIEVEMENT
-        // -------------------------------------------------
-
+        // Calculate YTD and final four columns.
         calculateYTD(row);
 
-        addToBranch(
-            branch,
-            row
-        );
+        return row;
     }
 
 
     // =====================================================
-    // 10. RETAIN REMOVED PREVIOUS MONTH RECORDS
+    // 12. PRESERVE PREVIOUS MONTH SEQUENCE
+    //
+    // IMPORTANT FIX:
+    // Iterate previous month records FIRST.
+    // Do not iterate BU Master first.
     // =====================================================
 
     for (
         const k of Array.from(previous_map.keys())
     ) {
 
-        if (currentKeys.has(k)) {
-            continue;
-        }
-
         const previous =
             previous_map.get(k)!;
 
-        const row: Cell[] =
-            new Array<Cell>(reportWidth).fill("");
+        const current =
+            current_master.get(k);
 
-        // Retain previous master and Original Budget.
-        for (let c = 0; c < fixedWidth; c++) {
+        const row = createDetailRow(
+            current,
+            previous
+        );
 
-            row[c] =
-                previous.master[c] ?? "";
-        }
-
-        // Retain historical monthly actuals.
-        for (
-            let c = fixedWidth;
-            c < monthStart;
-            c++
-        ) {
-
-            row[c] =
-                previous.history[c - fixedWidth] ?? 0;
-        }
-
-        // Current month actuals are zero.
-        for (let c = 0; c < monthWidth; c++) {
-
-            row[monthStart + c] = 0;
-        }
-
-        calculateYTD(row);
+        // Always preserve previous branch.
+        const branch = previous.branch;
 
         addToBranch(
-            previous.branch,
+            branch,
             row
+        );
+
+        processedKeys.add(k);
+    }
+
+
+    // =====================================================
+    // 13. APPEND NEW CUSTOMERS
+    //
+    // Only customers not present in previous report.
+    // =====================================================
+
+    for (
+        const k of Array.from(current_master.keys())
+    ) {
+
+        if (processedKeys.has(k)) {
+            continue;
+        }
+
+        const current =
+            current_master.get(k)!;
+
+        // Use SI Name only for new customers.
+        const branch = branchName(
+            current["SI Name"]
+        );
+
+        const row = createDetailRow(
+            current,
+            undefined
+        );
+
+        addToBranch(
+            branch,
+            row
+        );
+
+        processedKeys.add(k);
+
+        console.log(
+            "New customer: " +
+            s(current["CUSTOMER'S NAME"]) +
+            " | Branch: " +
+            branch
         );
     }
 
 
     // =====================================================
-    // 11. SUBTOTAL AND GRAND TOTAL HELPER
+    // 14. SUBTOTAL AND GRAND TOTAL
     // =====================================================
 
     function calculateTotal(
@@ -1293,7 +1402,7 @@ function main(
         // Customer Name column F.
         total[5] = label;
 
-        // Sum Original Budget and monthly actuals.
+        // Original Budget and monthly actuals.
         for (
             let c = masterWidth;
             c < ytdStart;
@@ -1310,7 +1419,7 @@ function main(
             total[c] = amount;
         }
 
-        // Recalculate YTD and percentages.
+        // Recalculate percentages using total amounts.
         calculateYTD(total);
 
         return total;
@@ -1318,22 +1427,74 @@ function main(
 
 
     // =====================================================
-    // 12. PREPARE FINAL BRANCH-WISE OUTPUT
+    // 15. PRESERVE BRANCH SUBTOTAL LABELS
+    // =====================================================
+
+    function branchTotalLabel(
+        branch: string
+    ): string {
+
+        const previousLabel =
+            previousBranchTotals.get(branch);
+
+        if (previousLabel) {
+
+            return previousLabel;
+        }
+
+        // Default abbreviations for new branches.
+        if (branch === "NEW DELHI") {
+
+            return "PRINCIPAL BIZ TOTAL NDL";
+        }
+
+        if (branch === "CHENNAI") {
+
+            return "PRINCIPAL BIZ TOTAL CHN";
+        }
+
+        if (branch === "MUMBAI") {
+
+            return "PRINCIPAL BIZ TOTAL MUM";
+        }
+
+        return "PRINCIPAL BIZ TOTAL " + branch;
+    }
+
+
+    // =====================================================
+    // 16. PREPARE FINAL REPORT ROWS
     // =====================================================
 
     const output: ReportRow[] = [];
 
     const allDetails: Cell[][] = [];
 
-    // Blank row below column headers.
-    output.push({
-        values: new Array<Cell>(reportWidth).fill(""),
-        rowType: "BLANK"
-    });
+    function blankRow(): Cell[] {
 
-    // Principal Business Results heading.
-    const principalHeading: Cell[] =
-        new Array<Cell>(reportWidth).fill("");
+        return new Array<Cell>(
+            reportWidth
+        ).fill("");
+    }
+
+    function addBlankRow() {
+
+        output.push({
+            values: blankRow(),
+            rowType: "BLANK"
+        });
+    }
+
+
+    // Excel row 9.
+    addBlankRow();
+
+    // Excel row 10.
+    addBlankRow();
+
+
+    // Excel row 11.
+    const principalHeading = blankRow();
 
     principalHeading[5] =
         "PRINCIPAL BUSINESS RESULTS";
@@ -1343,15 +1504,13 @@ function main(
         rowType: "PRINCIPAL_HEADING"
     });
 
-    output.push({
-        values: new Array<Cell>(reportWidth).fill(""),
-        rowType: "BLANK"
-    });
+
+    // Excel row 12.
+    addBlankRow();
 
 
     // -----------------------------------------------------
-    // 12A. DYNAMIC BRANCH ORDER
-    // Preserve previous report order where possible.
+    // 16A. PRESERVE PREVIOUS BRANCH ORDER
     // -----------------------------------------------------
 
     const branchOrder: string[] = [];
@@ -1364,6 +1523,8 @@ function main(
         }
     }
 
+
+    // Append new branches at the end.
     for (
         const branch of Array.from(branch_map.keys())
     ) {
@@ -1376,7 +1537,7 @@ function main(
 
 
     // -----------------------------------------------------
-    // 12B. GENERATE EACH BRANCH
+    // 16B. GENERATE EACH BRANCH
     // -----------------------------------------------------
 
     for (const branch of branchOrder) {
@@ -1388,9 +1549,9 @@ function main(
             continue;
         }
 
-        // Branch heading.
-        const heading: Cell[] =
-            new Array<Cell>(reportWidth).fill("");
+
+        // First branch heading: Excel row 13.
+        const heading = blankRow();
 
         heading[5] =
             branch + " BRANCH";
@@ -1400,7 +1561,9 @@ function main(
             rowType: "BRANCH_HEADING"
         });
 
-        // Detail records.
+
+        // Customer records.
+        // First customer: Excel row 14.
         for (const r of records) {
 
             output.push({
@@ -1411,10 +1574,11 @@ function main(
             allDetails.push(r);
         }
 
+
         // Branch subtotal.
         const subtotal = calculateTotal(
             records,
-            "PRINCIPAL BIZ TOTAL " + branch
+            branchTotalLabel(branch)
         );
 
         output.push({
@@ -1422,16 +1586,14 @@ function main(
             rowType: "SUBTOTAL"
         });
 
+
         // Blank row between branches.
-        output.push({
-            values: new Array<Cell>(reportWidth).fill(""),
-            rowType: "BLANK"
-        });
+        addBlankRow();
     }
 
 
     // -----------------------------------------------------
-    // 12C. OVERALL PRINCIPAL BUSINESS TOTAL
+    // 16C. OVERALL PRINCIPAL BUSINESS TOTAL
     // -----------------------------------------------------
 
     const grandTotal = calculateTotal(
@@ -1446,7 +1608,7 @@ function main(
 
 
     // =====================================================
-    // 13. CREATE NEW OUTPUT WORKSHEET
+    // 17. CREATE NEW OUTPUT WORKSHEET
     // =====================================================
 
     const report =
@@ -1454,12 +1616,12 @@ function main(
             currentSheetName
         );
 
-    // Excel row 5: Financial unit.
+    // Excel row 5.
     report.getRange("A5").setValue(
         "(Unit : 1,000 x INR)"
     );
 
-    // Excel row 6: Report title.
+    // Excel row 6.
     const titleRange =
         report.getRangeByIndexes(
             titleRow,
@@ -1477,7 +1639,7 @@ function main(
 
 
     // =====================================================
-    // 14. CREATE COLUMN HEADERS
+    // 18. CREATE COLUMN HEADERS
     // =====================================================
 
     const headers: Cell[] = [
@@ -1511,7 +1673,7 @@ function main(
 
 
     // =====================================================
-    // 15. WRITE REPORT DATA
+    // 19. WRITE REPORT DATA
     // =====================================================
 
     const outputValues =
@@ -1526,7 +1688,7 @@ function main(
 
 
     // =====================================================
-    // 16. GROUP HEADINGS
+    // 20. GROUP HEADINGS
     // =====================================================
 
     function groupHeading(
@@ -1567,10 +1729,7 @@ function main(
     }
 
 
-    // -----------------------------------------------------
-    // 16A. MASTER DATA
-    // -----------------------------------------------------
-
+    // Master data.
     groupHeading(
         0,
         masterWidth,
@@ -1578,10 +1737,7 @@ function main(
     );
 
 
-    // -----------------------------------------------------
-    // 16B. ORIGINAL BUDGET
-    // -----------------------------------------------------
-
+    // Original Budget.
     groupHeading(
         masterWidth,
         3,
@@ -1589,10 +1745,7 @@ function main(
     );
 
 
-    // -----------------------------------------------------
-    // 16C. MONTHLY HEADINGS
-    // -----------------------------------------------------
-
+    // Monthly headings.
     for (let m = 0; m <= offset; m++) {
 
         const calendarMonth =
@@ -1614,10 +1767,7 @@ function main(
     }
 
 
-    // -----------------------------------------------------
-    // 16D. YTD HEADING
-    // -----------------------------------------------------
-
+    // YTD heading.
     groupHeading(
         ytdStart,
         monthWidth,
@@ -1625,10 +1775,7 @@ function main(
     );
 
 
-    // -----------------------------------------------------
-    // 16E. FINAL FOUR COLUMNS
-    // -----------------------------------------------------
-
+    // Final four columns.
     groupHeading(
         progressStart,
         4,
@@ -1637,7 +1784,7 @@ function main(
 
 
     // =====================================================
-    // 17. REPORT FORMATTING
+    // 21. REPORT FORMATTING
     // =====================================================
 
     const usedReport =
@@ -1648,7 +1795,6 @@ function main(
             reportWidth
         );
 
-    // Match actual report font.
     usedReport.getFormat()
         .getFont()
         .setName("Times New Roman");
@@ -1668,7 +1814,7 @@ function main(
 
 
     // -----------------------------------------------------
-    // 17A. REPORT TITLE
+    // 21A. REPORT TITLE
     // -----------------------------------------------------
 
     titleRange.getFormat()
@@ -1693,7 +1839,7 @@ function main(
 
 
     // -----------------------------------------------------
-    // 17B. COLUMN HEADERS
+    // 21B. COLUMN HEADERS
     // -----------------------------------------------------
 
     const headerRange =
@@ -1730,7 +1876,27 @@ function main(
 
 
     // -----------------------------------------------------
-    // 17C. ORIGINAL BUDGET NUMBER FORMATS
+    // 21C. HIGHLIGHT MONTHLY GROSS PROFIT HEADERS
+    // -----------------------------------------------------
+
+    for (let m = 0; m <= offset + 1; m++) {
+
+        const gpColumn =
+            fixedWidth +
+            m * monthWidth +
+            4;
+
+        report.getCell(
+            headerRow,
+            gpColumn
+        ).getFormat()
+            .getFill()
+            .setColor("#FFD966");
+    }
+
+
+    // -----------------------------------------------------
+    // 21D. ORIGINAL BUDGET FORMATTING
     // -----------------------------------------------------
 
     report.getRangeByIndexes(
@@ -1749,7 +1915,7 @@ function main(
 
 
     // -----------------------------------------------------
-    // 17D. MONTHLY AND YTD NUMBER FORMATS
+    // 21E. MONTHLY AND YTD FORMATTING
     // -----------------------------------------------------
 
     for (let m = 0; m <= offset + 1; m++) {
@@ -1765,7 +1931,7 @@ function main(
             1
         ).setNumberFormat(qtyFormat);
 
-        // Financial amounts.
+        // Turnover, COGS, Forex and GP.
         report.getRangeByIndexes(
             firstRow,
             start + 1,
@@ -1776,10 +1942,9 @@ function main(
 
 
     // -----------------------------------------------------
-    // 17E. FINAL FOUR COLUMNS
+    // 21F. FINAL FOUR COLUMNS
     // -----------------------------------------------------
 
-    // Gross Profit without Forex.
     report.getRangeByIndexes(
         firstRow,
         progressStart,
@@ -1787,7 +1952,6 @@ function main(
         1
     ).setNumberFormat(amountFormat);
 
-    // Remaining three percentage columns.
     report.getRangeByIndexes(
         firstRow,
         progressStart + 1,
@@ -1797,7 +1961,7 @@ function main(
 
 
     // =====================================================
-    // 18. BRANCH HEADING AND SUBTOTAL FORMATTING
+    // 22. BRANCH HEADING AND SUBTOTAL FORMATTING
     // =====================================================
 
     for (let i = 0; i < output.length; i++) {
@@ -1817,10 +1981,7 @@ function main(
             );
 
 
-        // -------------------------------------------------
-        // PRINCIPAL BUSINESS RESULTS
-        // -------------------------------------------------
-
+        // Principal Business Results.
         if (rowType === "PRINCIPAL_HEADING") {
 
             const headingRange =
@@ -1830,6 +1991,8 @@ function main(
                     1,
                     3
                 );
+
+            headingRange.merge();
 
             headingRange.getFormat()
                 .getFill()
@@ -1844,10 +2007,7 @@ function main(
         }
 
 
-        // -------------------------------------------------
-        // BRANCH HEADING - YELLOW
-        // -------------------------------------------------
-
+        // Branch heading.
         else if (rowType === "BRANCH_HEADING") {
 
             const headingRange =
@@ -1857,6 +2017,8 @@ function main(
                     1,
                     3
                 );
+
+            headingRange.merge();
 
             headingRange.getFormat()
                 .getFill()
@@ -1871,10 +2033,7 @@ function main(
         }
 
 
-        // -------------------------------------------------
-        // BRANCH SUBTOTAL - ORANGE
-        // -------------------------------------------------
-
+        // Branch subtotal.
         else if (rowType === "SUBTOTAL") {
 
             range.getFormat()
@@ -1906,10 +2065,7 @@ function main(
         }
 
 
-        // -------------------------------------------------
-        // PRINCIPAL BUSINESS TOTAL - BLUE GREY
-        // -------------------------------------------------
-
+        // Overall total.
         else if (rowType === "GRAND_TOTAL") {
 
             range.getFormat()
@@ -1943,23 +2099,23 @@ function main(
 
 
     // =====================================================
-    // 19. COLUMN WIDTHS
+    // 23. COLUMN WIDTHS
     // =====================================================
 
     // Section.
     report.getRange("A:A")
         .getFormat()
-        .setColumnWidth(100);
+        .setColumnWidth(90);
 
     // SI Name.
     report.getRange("B:B")
         .getFormat()
-        .setColumnWidth(110);
+        .setColumnWidth(100);
 
     // SBU.
     report.getRange("C:C")
         .getFormat()
-        .setColumnWidth(55);
+        .setColumnWidth(50);
 
     // SBU Name.
     report.getRange("D:D")
@@ -1969,7 +2125,7 @@ function main(
     // Supplier.
     report.getRange("E:E")
         .getFormat()
-        .setColumnWidth(130);
+        .setColumnWidth(120);
 
     // Customer Name.
     report.getRange("F:F")
@@ -1979,7 +2135,7 @@ function main(
     // MO/Non-MO.
     report.getRange("G:G")
         .getFormat()
-        .setColumnWidth(90);
+        .setColumnWidth(100);
 
     // Nature-G, Nature and Product.
     report.getRange("H:J")
@@ -1993,7 +2149,7 @@ function main(
         1,
         progressStart - masterWidth
     ).getFormat()
-        .setColumnWidth(95);
+        .setColumnWidth(90);
 
     // Final four columns.
     report.getRangeByIndexes(
@@ -2006,7 +2162,7 @@ function main(
 
 
     // =====================================================
-    // 20. MONTHLY BLOCK BORDERS
+    // 24. MONTHLY BLOCK BORDERS
     // =====================================================
 
     for (let m = 0; m <= offset + 1; m++) {
@@ -2041,10 +2197,10 @@ function main(
 
 
     // =====================================================
-    // 21. FREEZE PANES AND WORKSHEET SETTINGS
+    // 25. WORKSHEET SETTINGS
     // =====================================================
 
-    // Freeze first eight rows and columns A-F.
+    // Freeze rows 1-8 and columns A-F.
     report.getFreezePanes()
         .freezeAt("G9");
 
@@ -2052,12 +2208,12 @@ function main(
 
     report.activate();
 
-    // AutoFilter is intentionally not applied across
-    // branch headings and subtotal rows.
+    // Display the beginning of the report.
+    report.getRange("A1").select();
 
 
     // =====================================================
-    // 22. EXECUTION SUMMARY AND VALIDATION
+    // 26. EXECUTION SUMMARY
     // =====================================================
 
     const unmappedSections: string[] = [];
@@ -2081,15 +2237,15 @@ function main(
     );
 
     console.log(
-        `BU Master records: ${bu_master.length}`
-    );
-
-    console.log(
         `Previous records: ${previous_map.size}`
     );
 
     console.log(
-        `Branches: ${branchOrder.join(", ")}`
+        `Current master records: ${current_master.size}`
+    );
+
+    console.log(
+        `Branch order: ${branchOrder.join(", ")}`
     );
 
     console.log(
